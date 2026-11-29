@@ -132,7 +132,7 @@ For the full list of secret sources and handling practices, see [Optional Integr
 When you pass `--analyze-with-ai`, the suite runs `sanitize_junit_xml()` first, then posts the sanitized JUnit XML to a **rootcoz** server and writes the enriched XML back to the same
 file. rootcoz is an external service, not part of this repository; this page only documents the client half of the contract.
 
-```588:642:utilities/pytest_utils.py
+```601:652:utilities/pytest_utils.py
 def enrich_junit_xml(session: pytest.Session) -> None:
     """Read JUnit XML, send to server for analysis, write enriched XML back.
 
@@ -149,10 +149,7 @@ def enrich_junit_xml(session: pytest.Session) -> None:
         return
 
     if not xml_path.exists():
-        LOGGER.warning(
-            "xunit file not found under %s. Skipping AI analysis enrichment",
-            xml_path,
-        )
+        LOGGER.warning(f"xunit file not found under {xml_path}. Skipping AI analysis enrichment")
         return
 
     server_url = os.environ["ROOTCOZ_SERVER_URL"]

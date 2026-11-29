@@ -62,6 +62,19 @@ _SECRET_ENV_VARS: tuple[str, ...] = (
     "AAP_TOKEN",
 )
 _SECRET_PY_CONFIG_KEYS: tuple[str, ...] = ("cluster_password", "aap_token")
+# Structural JUnit attributes hold durations, counts, timestamps, and identifiers consumed by
+# CI/reporting tools; short numeric secrets (e.g. "0", "1") must never corrupt them.
+_JUNIT_STRUCTURAL_ATTRS: frozenset[str] = frozenset({
+    "classname",
+    "errors",
+    "failures",
+    "hostname",
+    "name",
+    "skipped",
+    "tests",
+    "time",
+    "timestamp",
+})
 
 
 def is_dry_run(config: pytest.Config) -> bool:
@@ -601,10 +614,7 @@ def enrich_junit_xml(session: pytest.Session) -> None:
         return
 
     if not xml_path.exists():
-        LOGGER.warning(
-            "xunit file not found under %s. Skipping AI analysis enrichment",
-            xml_path,
-        )
+        LOGGER.warning(f"xunit file not found under {xml_path}. Skipping AI analysis enrichment")
         return
 
     server_url = os.environ["ROOTCOZ_SERVER_URL"]
@@ -858,8 +868,9 @@ def sanitize_test_report(report: pytest.TestReport | pytest.CollectReport) -> No
 def sanitize_junit_xml(session: pytest.Session) -> None:
     """Redact credentials from the generated JUnit XML file in place if present.
 
-    Parses the XML tree and redacts element text, tails, and attribute values rather than running
-    regexes over raw markup so closing tags and attribute quotes cannot be corrupted.
+    Parses the XML tree and redacts element text, tails, and non-structural attribute values
+    rather than running regexes over raw markup so closing tags and attribute quotes cannot be
+    corrupted.
 
     Args:
         session (pytest.Session): The pytest session containing config options.
@@ -886,6 +897,8 @@ def sanitize_junit_xml(session: pytest.Session) -> None:
                 elem.tail = redacted_tail
                 changed = True
         for key, value in list(elem.attrib.items()):
+            if key in _JUNIT_STRUCTURAL_ATTRS:
+                continue
             redacted_value = redact_credentials(value)
             if redacted_value != value:
                 elem.attrib[key] = redacted_value
