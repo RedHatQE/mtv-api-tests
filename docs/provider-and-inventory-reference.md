@@ -112,16 +112,23 @@ Provider-specific secret keys and SDK arguments are then added on top (`utilitie
 | --- | --- | --- |
 | `vsphere` | `user`, `password`, `cacert` | `host=fqdn`, `copyoffload` |
 | `ovirt` | `user`, `password`, `cacert` (always fetched) | `host=api_url`, plus `ca_file` when secure or `insecure` when not |
-| `openstack` | `username`, `password`, `regionName`, `projectName`, `domainName`, `cacert` | `host`, `auth_url`, `project_name`, `user_domain_name`, `region_name`, domain IDs, plus `ca_file` when secure or `insecure` when not |
+| `openstack` | `username`, `password`, `regionName`, `projectName`, `domainName`, `cacert` (or `ca.crt`) | `host`, `auth_url`, `project_name`, `user_domain_name`, `region_name`, domain IDs, plus `ca_file` (combined CA bundle) when secure or `insecure` when not |
 | `openshift` | none; the destination cluster secret is reused | none; `api_url` is replaced by the live cluster host |
 | `ova` | none beyond `url` and `insecureSkipVerify` | `host=api_url` |
 | `hyperv` | `username`, `password`, `smbUrl`, `smbUser`, `smbPassword`, `cacert` | `host=fqdn`, `cert_validation` set to the cert path or `False` |
 
 > **Warning:** `create_source_provider()` reads `api_url`, `username`, and `password` before provider-specific branching, so every provider entry needs those keys. `version` is
-> also needed for generated resource names. When certificate download is involved, `fqdn` matters too, because the certificate helper always connects to `<fqdn>:<port>`
-> (`utilities/utils.py:153`).
+> also needed for generated resource names. When certificate download is involved, `fqdn` matters too, because `generate_ca_cert_file()` (`utilities/utils.py:306`) connects to
+> `<fqdn>:<port>` (bracketing bare IPv6 hosts) via `openssl s_client -connect <target> -showcerts`, extracts only clean `-----BEGIN CERTIFICATE-----...-----END CERTIFICATE-----`
+> PEM blocks from the output, and raises `ValueError` if none are found.
 
-> **Note:** Hyper-V fetches its CA certificate on port **5986**, not the default 443 used by every other provider (`utilities/utils.py:503`).
+> **Note:** CA certificate port selection varies by provider: Hyper-V fetches on port **5986**, OpenStack parses the port from `api_url` via `_extract_url_port()` (defaulting to
+> 443 when omitted), and other providers use the default port 443 (`utilities/utils.py:828-856`).
+
+> **Note:** In secure mode, `create_source_provider()` writes only the provider's clean PEM chain into the Kubernetes `Provider` `Secret` (`cacert` or `ca.crt`). For
+> `OpenStackProvider`, it also calls `build_ca_bundle_file()` (`utilities/utils.py:339`) to build a separate `<cert_stem>_bundle.crt` that combines trusted base CA certificates
+> (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `requests.utils.DEFAULT_CA_BUNDLE_PATH`, and `ssl.get_default_verify_paths().cafile`, deduplicated by resolved path and
+> PEM block) with the provider's PEM chain, and passes that combined bundle as `ca_file` for SDK TLS verification.
 
 > **Note:** `create_source_provider()` waits up to 600 seconds for the `Provider` CR to reach `READY`. OVA sources pass `stop_status=None` so a transient NFS `ConnectionFailed` is
 > retried instead of aborting the run (`utilities/utils.py:550`).
@@ -239,6 +246,11 @@ if self.provider_type == Provider.ProviderType.OPENSTACK:
 
 That matters because OpenStack storage mapping is based on volume type, and network mapping is based on inventory network objects matched against VM address data. If either side is
 late, map generation will be wrong.
+
+When TLS verification is enabled (`insecure=False`), `create_source_provider()` parses the Keystone port from `api_url` (defaulting to 443) to fetch the provider's clean PEM
+chain with `generate_ca_cert_file()`. Only that clean provider chain goes into the Kubernetes `Provider` `Secret` (`cacert` or `ca.crt`), while `build_ca_bundle_file()` merges it
+with trusted base CA certificates into a separate `<cert_stem>_bundle.crt` passed to `OpenStackProvider` as `ca_file` so SDK calls verify both the provider endpoint and other
+OpenStack services.
 
 ### Hyper-V
 

@@ -1,13 +1,23 @@
+from __future__ import annotations
+
+import html
 import logging
 import multiprocessing
 import re
 import shutil
+import threading
+from collections.abc import Iterable
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from typing import Optional
 
 from simple_logger.logger import DuplicateFilter, RedactingFilter, WrapperLogFormatter
 
+from utilities.data_collector import redact_secret
+
 LOGGER = logging.getLogger(__name__)
+
+_REGISTERED_SECRETS_LOCK = threading.Lock()
+_registered_secrets: tuple[str, ...] = ()
 
 # Credential keys whose value must never reach the console or the log file. simple_logger ships the
 # redaction filter, so masking belongs on the handlers every record passes through - not in the
@@ -23,6 +33,7 @@ _ASSIGNMENT_LOG_KEYS: list[str] = [
     "secret",
     "token",
     "api_key",
+    "api-key",
     "apikey",
     "authorization",
 ]
@@ -31,7 +42,85 @@ _ASSIGNMENT_LOG_KEYS: list[str] = [
 _PREFIX_LOG_PATTERNS: list[str] = [
     r"(?P<label>\bauthorization\b\W+(?:bearer|basic)\s+)\S+",
     r"(?P<label>\bbearer\s+)\S+",
+    r"(?P<label>--(?:password|passphrase|token|secret|api-key)\s+)\S+",
+    r"(?P<label>https?://[^/\s:@]+:)[^@\s/]+(?=@)",
 ]
+_COMPILED_PREFIX_LOG_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern, flags=re.IGNORECASE) for pattern in _PREFIX_LOG_PATTERNS
+)
+# Value forms matched after an assignment key. The scheme form comes first because "authorization"
+# is also an assignment key. Backslash-escaped quotes use non-greedy matching so adjacent escaped
+# fields stay intact, and unquoted values exclude '{' and '[' so nested JSON objects preserve their
+# structure while their inner credential values still get masked.
+_ASSIGNMENT_VALUE_PATTERN = (
+    r"(?:(?:bearer|basic)\s+\S+"
+    r"|[bBuUrR]{0,2}'(?:[^'\\]|\\.)*'"
+    r'|[bBuUrR]{0,2}"(?:[^"\\]|\\.)*"'
+    r'|\\"(?:[^"\\]|\\.)*?\\"'
+    r"|\\'(?:[^'\\]|\\.)*?\\'"
+    r"|&quot;(?:[^&]|&(?!quot;))*&quot;"
+    r"|&apos;(?:[^&]|&(?!apos;))*&apos;"
+    r"|[^\s,'\"{}\[\]]+)"
+)
+_COMPILED_ASSIGNMENT_LOG_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(
+        rf"((?:\\?['\"]|&quot;|&apos;)?{pattern}(?:\\?['\"]|&quot;|&apos;)?\s*[:=]\s*){_ASSIGNMENT_VALUE_PATTERN}",
+        flags=re.IGNORECASE,
+    )
+    for pattern in _ASSIGNMENT_LOG_KEYS
+)
+
+
+def register_redacted_secrets(secrets: Iterable[str]) -> None:
+    """Register literal secret strings for redaction across logs and test reports.
+
+    Stores non-empty, non-whitespace-only secrets along with their HTML-escaped and
+    backslash-escaped representations when distinct, sorted longest-first so longer
+    secrets mask before shorter substrings.
+
+    Args:
+        secrets (Iterable[str]): Secret strings to register for masking.
+    """
+    candidates: set[str] = set()
+    for secret in secrets:
+        if not secret or not secret.strip():
+            continue
+        candidates.add(secret)
+        html_escaped = html.escape(secret, quote=True)
+        if html_escaped != secret:
+            candidates.add(html_escaped)
+        backslash_escaped = secret.replace("\\", "\\\\")
+        if backslash_escaped != secret:
+            candidates.add(backslash_escaped)
+
+    if not candidates:
+        return
+
+    with _REGISTERED_SECRETS_LOCK:
+        global _registered_secrets
+        merged = set(_registered_secrets) | candidates
+        _registered_secrets = tuple(sorted(merged, key=lambda value: (-len(value), value)))
+
+
+def redact_credentials(text: str) -> str:
+    """Mask registered secrets and credential patterns in text.
+
+    Args:
+        text (str): Text that may contain credentials.
+
+    Returns:
+        str: Text with registered secrets and credential patterns masked.
+    """
+    with _REGISTERED_SECRETS_LOCK:
+        registered = _registered_secrets
+
+    for secret in registered:
+        text = redact_secret(text=text, secret=secret)
+    for prefix_pattern in _COMPILED_PREFIX_LOG_PATTERNS:
+        text = prefix_pattern.sub(r"\g<label>*****", text)
+    for assignment_pattern in _COMPILED_ASSIGNMENT_LOG_PATTERNS:
+        text = assignment_pattern.sub(r"\1*****", text)
+    return text
 
 
 class _CredentialRedactingFilter(RedactingFilter):
@@ -44,25 +133,35 @@ class _CredentialRedactingFilter(RedactingFilter):
             msg (str): Rendered log message.
 
         Returns:
-            str: The message with credential values replaced by ``*****``.
+            str: The message with credential values replaced.
         """
-        for pattern in _PREFIX_LOG_PATTERNS:
-            msg = re.sub(pattern, r"\g<label>*****", msg, flags=re.IGNORECASE)
-        for pattern in _ASSIGNMENT_LOG_KEYS:
-            # Optional quotes on both sides, because repr and JSON forms quote the key and the value.
-            # A quoted value is consumed whole, so a multi-word value inside quotes cannot keep its
-            # tail after the first space. Each quote style is matched on its own, because a single
-            # class allowing either quote would end a double-quoted value at an apostrophe inside it
-            # and leak the rest. The scheme form comes first because "authorization" is also an
-            # assignment key: without it the scheme word survives as a value.
-            msg = re.sub(
-                rf"(['\"]?{pattern}['\"]?\s*[:=]\s*)"
-                rf"(?:(?:bearer|basic)\s+\S+|'[^']*'|\"[^\"]*\"|[^\s,'\"]+)",
-                r"\1*****",
-                msg,
-                flags=re.IGNORECASE,
-            )
-        return msg
+        return redact_credentials(msg)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Redact credentials from a log record's message, exception, and stack info.
+
+        Args:
+            record (logging.LogRecord): Log record passing through the handler.
+
+        Returns:
+            bool: Always True so the sanitized record continues to be emitted.
+        """
+        if record.args:
+            record.msg = self.redact(record.getMessage())
+            record.args = None
+        else:
+            record.msg = self.redact(str(record.msg))
+
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.redact(logging.Formatter().formatException(record.exc_info))
+            record.exc_info = None
+        elif isinstance(record.exc_text, str):
+            record.exc_text = self.redact(record.exc_text)
+
+        if isinstance(record.stack_info, str):
+            record.stack_info = self.redact(record.stack_info)
+
+        return True
 
 
 def setup_logging(log_level: int, log_file: str = "/tmp/pytest-tests.log") -> QueueListener:

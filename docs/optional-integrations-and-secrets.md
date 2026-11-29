@@ -48,7 +48,7 @@ in `.rootcoz/settings.json`.
 
 From `utilities/pytest_utils.py`:
 
-```64:85:utilities/pytest_utils.py
+```88:109:utilities/pytest_utils.py
 def setup_ai_analysis(session: pytest.Session) -> None:
     """Configure AI analysis for test failure reporting.
 
@@ -82,12 +82,13 @@ The environment variables are:
 | `ROOTCOZ_AI_PROVIDER` | No | none | Provider name sent to rootcoz. When unset, rootcoz applies `.rootcoz/settings.json` |
 | `ROOTCOZ_AI_MODEL` | No | none | Model name sent to rootcoz. When unset, rootcoz applies `.rootcoz/settings.json` |
 
-The suite already writes a JUnit report by default because `pytest.ini` sets `--junit-xml=junit-report.xml`. When there are failures, the AI integration reads that XML, posts it
-to the rootcoz service, and writes the enriched XML back to the same file.
+The suite already writes a JUnit report by default because `pytest.ini` sets `--junit-xml=junit-report.xml`. In `pytest_sessionfinish`, `sanitize_junit_xml()` redacts credentials
+from that file in place before AI enrichment runs. When there are failures, the AI integration reads the sanitized XML, posts it to the rootcoz service, and writes the enriched XML
+back to the same file.
 
 From `utilities/pytest_utils.py`:
 
-```522:542:utilities/pytest_utils.py
+```595:615:utilities/pytest_utils.py
     server_url = os.environ["ROOTCOZ_SERVER_URL"]
     raw_xml = xml_path.read_text()
 
@@ -120,8 +121,8 @@ A few practical details matter here:
 - If the JUnit XML path is unset or the file is missing, enrichment is skipped.
 - If enrichment fails, the original JUnit XML is preserved.
 
-> **Warning:** The AI path sends the raw JUnit XML to `${ROOTCOZ_SERVER_URL}/analyze-failures`. That report can contain test names, failure messages, resource names, and any
-> other details included in the report. Only enable this against a service you trust.
+> **Warning:** The AI path sends the sanitized JUnit XML to `${ROOTCOZ_SERVER_URL}/analyze-failures`. Although `sanitize_junit_xml()` redacts credentials first, the report still
+> contains test names, failure messages, hostnames, and resource names. Only enable this against a service you trust.
 
 > **Tip:** Because `.env` is gitignored and only loaded when `--analyze-with-ai` is enabled, it is a good place for local `ROOTCOZ_*` settings.
 
@@ -311,6 +312,18 @@ Two repository files exist specifically to keep secret scanning useful:
 
 > **Note:** The allowlist annotations live in the template, not in `.providers.json`. When you write your own provider file, drop the comments entirely.
 
+## Automatic Credential Redaction
+
+The suite applies credential redaction across logs, pytest reports, console tracebacks, and JUnit XML so configured secrets and common auth patterns do not leak into CI output:
+
+- **Secret registration (`utilities/pytest_utils.py`, `utilities/logger.py`, `conftest.py`).** `pytest_sessionstart` calls `register_redacted_secrets(collect_configured_secrets(config=session.config))` before starting logging, and `source_provider_data` registers again after resolving a provider (including pool selection), passing `source_providers` to `collect_configured_secrets()` so `clone_provider` secrets are also registered in pool mode. `collect_configured_secrets()` collects values from `resolve_cluster_credential("cluster_password")`, environment variables (`CLUSTER_PASSWORD`, `OPENSHIFT_PYTHON_WRAPPER_TOKEN`, `COPYOFFLOAD_ESXI_PASSWORD`, `AAP_TOKEN`, and JSON dict entries in `COPYOFFLOAD_STORAGE_SECRET_EXTRA` whose own key matches the credential-key pattern), `py_config` keys (`cluster_password`, `aap_token`), VM `luks_passphrase` entries in `tests_params`, and credential-like keys (`password`, `passphrase`, `secret`, `token`, `api_key`, `apikey`, `api-key`) in the configured source provider and its `clone_provider`. Nested mappings such as `storage_secret_extra` and `COPYOFFLOAD_STORAGE_SECRET_EXTRA` are walked recursively, collecting only values whose own key matches that pattern and skipping non-secret settings such as `"STORAGE_SKIP_SSL_VERIFICATION": "true"`.
+- **Masking rules (`utilities/logger.py`).** `register_redacted_secrets()` stores each non-empty secret along with distinct HTML-escaped and backslash-escaped variants, sorted longest-first. `redact_credentials()` replaces registered literal secrets with `***` (via `redact_secret()`), then masks `Authorization: Bearer/Basic` and `Bearer` tokens, `--password`/`--passphrase`/`--token`/`--secret`/`--api-key` CLI flags, HTTP(S) URL userinfo passwords, and `:`/`=` assignments for `password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, and `authorization` (plain, quoted, backslash-escaped, and HTML-entity-quoted) with `*****`.
+- **Logging handlers (`utilities/logger.py`).** `setup_logging()` installs `_CredentialRedactingFilter` on both the console `StreamHandler` and the `pytest-tests.log` `RotatingFileHandler`. For every `LogRecord`, the filter renders lazy `%`-formatted `record.args` before masking, formats and masks `exc_info`/`exc_text` tracebacks, and masks `stack_info`.
+- **Pytest failure/collection reports and console tracebacks (`conftest.py`, `utilities/pytest_utils.py`).** `pytest_runtest_makereport` calls `sanitize_test_report()` on every `setup`, `call`, and `teardown` report, and `pytest_collectreport` (`tryfirst=True`) calls it on failed collection reports before reporting plugins consume them. `sanitize_test_report()` redacts `report.sections`, `wasxfail`, string or 3-tuple `longrepr`, and structured `ExceptionRepr` / `ExceptionChainRepr` tracebacks (code lines, crash messages, local variables, section content, and function arguments whose parameter names match credential keys, masked to `*****`).
+- **JUnit XML (`conftest.py`, `utilities/pytest_utils.py`).** In the post-yield `finally` block of `pytest_sessionfinish`, `sanitize_junit_xml()` parses `junit-report.xml` as an XML tree and redacts element text, tails, and attribute values in place before `enrich_junit_xml()` runs, keeping XML markup intact. It skips xdist workers (`workerinput` present) so only the controller or single-process runner that owns `LogXML` rewrites `junit-report.xml`.
+
+See [Troubleshooting And Diagnostics](troubleshooting-and-diagnostics.html#credential-redaction-in-logs-and-reports) for how redaction interacts with JUnit output and AI enrichment.
+
 ## Handling Sensitive Values In Practice
 
 The safest way to work with this repository is to separate stable configuration from secrets:
@@ -335,7 +348,7 @@ unset CLUSTER_PASSWORD
 
 That pattern is preferable to hardcoding credentials in manifests or committing local config files.
 
-There is also one explicit redaction path worth knowing about: the SSH helper masks the OpenShift token before logging the `virtctl` command.
+In addition to handler- and report-level redaction, the SSH helper masks the OpenShift token before logging the `virtctl` command.
 
 From `utilities/ssh_utils.py`:
 
@@ -346,7 +359,7 @@ From `utilities/ssh_utils.py`:
         LOGGER.info(f"Full virtctl command: {cmd_str}")
 ```
 
-> **Note:** That masking is useful, but it is not a guarantee that every secret in every code path will be redacted automatically.
+> **Note:** Automatic redaction covers registered secrets and common credential patterns, but unregistered custom fields or non-secret environment details (hostnames, resource names) can still appear in logs and JUnit XML.
 
 > **Warning:** Copy the keys from `.providers.json.example`, not the comments. The `# pragma: allowlist secret` annotations are there for repository scanning and will break a
 > real JSON file.

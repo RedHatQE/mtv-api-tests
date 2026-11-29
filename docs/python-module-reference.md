@@ -24,7 +24,7 @@ Most test authors never import these modules directly. They consume them through
 | `utilities/aap.py` | AWX/AAP deployment for hook tests | `deploy_awx_via_helm()`, `create_awx_job_template()`, `teardown_awx()` |
 | `utilities/hooks.py` | Forklift `Hook` CR creation and failure validation | `create_hook_if_configured()`, `validate_hook_failure_and_check_vms()` |
 | `utilities/provider_inventory.py` | Forklift inventory refresh and clone waits | `wait_for_cloned_vms_in_forklift_inventory()`, `validate_source_vms_exist()` |
-| `utilities/pytest_utils.py` | failure data collection, session teardown, JUnit enrichment | `collect_created_resources()`, `session_teardown()`, `enrich_junit_xml()` |
+| `utilities/pytest_utils.py` | failure data collection, session teardown, secret collection, report/JUnit redaction, JUnit enrichment | `collect_created_resources()`, `session_teardown()`, `collect_configured_secrets()`, `sanitize_test_report()`, `sanitize_junit_xml()`, `enrich_junit_xml()` |
 | `utilities/data_collector.py` | the run's artifact directory, artifact-name timestamps and secret redaction, shared by every artifact writer | `configure_data_collector_path()`, `data_collector_path()`, `utc_timestamp()`, `redact_secret()` |
 | `utilities/cluster_state.py` | bounded, never-raising cluster snapshots for failures and the session-start baseline | `dump_cluster_state()`, `write_session_baseline()` |
 | `utilities/ssh_utils.py` | SSH into migrated VMs via `virtctl` port-forward plus `python-rrmngmnt` | `VMSSHConnection`, `SSHConnectionManager`, `create_vm_ssh_connection()` |
@@ -44,7 +44,11 @@ supported source type, and `create_source_cnv_vms()` builds the target VMs from 
 
 Other public helpers: `resolve_providers_json_path()`, `generate_class_hash_prefix()`, `gen_network_map_list()`, `get_per_nic_networks()`, `populate_vm_ids()`,
 `extract_vm_from_plan()`, `get_cluster_version()`, `get_cluster_version_str()`, `get_mtv_version()`, `has_mtv_minimum_version()`, `delete_all_vms()`, `generate_ca_cert_file()`,
-`background()`, `restore_skip_clone_power_states()`.
+`build_ca_bundle_file()`, `background()`, `restore_skip_clone_power_states()`.
+
+`generate_ca_cert_file()` fetches a provider's certificate chain via `openssl s_client` and writes only clean PEM certificate blocks. `build_ca_bundle_file()` merges trusted base
+CA certificates with that provider file into a deduplicated bundle so `create_source_provider()` can pass the combined bundle as `ca_file` for `OpenStackProvider` SDK TLS
+verification while keeping the Kubernetes `Provider` `Secret` (`cacert`/`ca.crt`) limited to the provider's clean PEM chain.
 
 `restore_skip_clone_power_states()` puts shared `skip_clone` source VMs back to the power state recorded before plan setup changed it. It drains
 its list, so the setup-failure finalizer and the class teardown call never restore twice, and it attempts every VM before re-raising the first
@@ -69,7 +73,10 @@ tracking — required when a test archives and deletes a Plan mid-run.
 
 ### `utilities/logger.py`
 
-`setup_logging()` configures the suite logger; `separator()` prints a visual break between long-running phases.
+`setup_logging()` configures the queue-backed suite logger and attaches `_CredentialRedactingFilter` to both the console `StreamHandler` and the rotating file handler, redacting
+log messages (including lazy `%`-formatted `record.args`), `exc_info`/`exc_text` tracebacks, and `stack_info`. `register_redacted_secrets()` registers literal secret values (plus
+distinct HTML-escaped and backslash-escaped variants, sorted longest-first), `redact_credentials()` masks registered secrets with `***` and credential prefix/assignment patterns
+with `*****`, and `separator()` prints a visual break between long-running phases.
 
 ### `utilities/naming.py`
 
@@ -261,7 +268,13 @@ Inventory-side waits that keep plan data consistent with Forklift's view: `force
 
 `is_dry_run()` (`--collect-only` / `--setup-plan`), `prepare_base_path()`, `setup_ai_analysis()` (rootcoz-backed failure analysis; disabled without `ROOTCOZ_SERVER_URL`),
 `collect_created_resources()` (writes the tracked resource inventory), `resolve_item_plan_config()` (a collected item's plan config, failing fast when a non-parametrized item has no
-`tests_params` entry), `teardown_resources()`, `session_teardown()`, `enrich_junit_xml()`.
+`tests_params` entry), `teardown_resources()`, `session_teardown()`, `collect_configured_secrets()` (collects secrets from cluster credentials, environment variables, `py_config`,
+VM `luks_passphrase`, and configured providers for `register_redacted_secrets()`, accepting optional `source_providers` so `clone_provider` secrets are also registered in pool
+mode; nested mappings such as `storage_secret_extra` and `COPYOFFLOAD_STORAGE_SECRET_EXTRA` only contribute values whose own key matches `password`, `passphrase`, `secret`,
+`token`, `api_key`, `apikey`, or `api-key`), `sanitize_test_report()` (redacts pytest test and collection reports, including captured sections, `wasxfail`, `longrepr`, and
+structured tracebacks, called from `pytest_runtest_makereport` and `pytest_collectreport`), `sanitize_junit_xml()` (parses `junit-report.xml` and redacts element text, tails, and
+attributes in place before `enrich_junit_xml()`, skipping xdist workers with `workerinput` present so only the controller or single-process runner that owns `LogXML` rewrites the
+file), and `enrich_junit_xml()`.
 
 ### `utilities/must_gather.py`
 
@@ -273,9 +286,9 @@ disk-usage guard aborts gathers on nearly-full nodes while still exiting 0, so i
 worker nodes. Missing resources and the wrapper's specific resource API discovery failure return `False`; missing or invalid image metadata and other configuration/programming errors propagate.
 Standalone setup/call collector errors stay in the failing item's typed stash until the teardown wrapper yields to fixture finalizers.
 The pending-gather flush, resource inventory writing and configured cleanup run before the inner session-finish hooks yield,
-so xdist worker shutdown cannot interrupt them; the summary and enabled AI enrichment run after those hooks, and errors are
+so xdist worker shutdown cannot interrupt them; the summary, `sanitize_junit_xml()`, and enabled AI enrichment run after those hooks, and errors are
 re-raised at the end with earlier errors chained.
-Independent `finally` blocks also attempt temporary-directory removal, the summary and enabled AI enrichment despite inventory or teardown errors. Cleanup errors propagate with earlier errors chained. Both teardown and session-finish use modern `wrapper=True` hooks so ordinary fixture exceptions do not emit old-style pluggy teardown warnings. Inventory write failures are logged by the existing inventory helper.
+Independent `finally` blocks also attempt temporary-directory removal, the summary, `sanitize_junit_xml()`, and enabled AI enrichment despite inventory or teardown errors. Cleanup errors propagate with earlier errors chained. Both teardown and session-finish use modern `wrapper=True` hooks so ordinary fixture exceptions do not emit old-style pluggy teardown warnings. Inventory write failures are logged by the existing inventory helper.
 `collect_must_gather_for_item()`, `collect_class_must_gather()`, `collect_class_teardown_must_gather()`, `flush_pending_class_must_gathers()` and the
 `mark_class_pending_must_gather()` / `class_must_gather_collected()` / `mark_class_must_gather_collected()` documented state API attempt at most one successful gather per failing
 class-plan instance per worker. Operational failures stay pending for retry; artifacts are not guaranteed if retries fail. `class_plan_identity()` uses the Class collector node ID, class-scoped callspec indices and worker ID, shared across ordinary
