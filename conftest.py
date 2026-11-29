@@ -68,7 +68,7 @@ from utilities.copyoffload_migration import (
 from utilities.data_collector import configure_data_collector_path
 from utilities.debug import remote_debugger_enabled, remote_post_mortem
 from utilities.hooks import create_hook_if_configured
-from utilities.logger import separator, setup_logging
+from utilities.logger import register_redacted_secrets, separator, setup_logging
 from utilities.mtv_migration import get_vm_suffix, resolve_pvc_name_template
 from utilities.must_gather import (
     collect_class_must_gather,
@@ -96,11 +96,14 @@ from utilities.provider_inventory import (
 )
 from utilities.provider_latency import select_provider_from_pool, store_provider_selection
 from utilities.pytest_utils import (
+    collect_configured_secrets,
     collect_created_resources,
     enrich_junit_xml,
     is_dry_run,
     prepare_base_path,
     resolve_item_plan_config,
+    sanitize_junit_xml,
+    sanitize_test_report,
     session_teardown,
     setup_ai_analysis,
 )
@@ -204,6 +207,7 @@ def pytest_runtest_makereport(item, call):
     # execute all other hooks to obtain the report object
     outcome = yield
     rep = outcome.get_result()
+    sanitize_test_report(report=rep)
 
     # set a report attribute for each phase of a call, which can
     # be "setup", "call", "teardown"
@@ -212,6 +216,17 @@ def pytest_runtest_makereport(item, call):
     # Incremental test support - track failures for class-based tests
     if "incremental" in item.keywords and rep.when == "call" and rep.failed:
         item.parent._previousfailed = item
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    """Redact credentials from failed collection reports before reporting plugins consume them.
+
+    Args:
+        report (pytest.CollectReport): Collection report produced by pytest.
+    """
+    if report.failed:
+        sanitize_test_report(report=report)
 
 
 @pytest.fixture(scope="session")
@@ -352,6 +367,7 @@ def pytest_sessionstart(session):
     if session.config.getoption("openshift_python_wrapper_log_debug"):
         os.environ["OPENSHIFT_PYTHON_WRAPPER_LOG_LEVEL"] = "DEBUG"
 
+    register_redacted_secrets(collect_configured_secrets(config=session.config))
     session.config.option.log_listener = setup_logging(
         log_file=tests_log_file,
         log_level=_log_level,
@@ -526,6 +542,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> Generator[
             reporter = session.config.pluginmanager.get_plugin("terminalreporter")
             reporter.summary_stats()
         finally:
+            sanitize_junit_xml(session=session)
             if session.config.getoption("analyze_with_ai"):
                 if exitstatus == 0:
                     LOGGER.info(f"No test failures (exit code {exitstatus}), skipping AI analysis")
@@ -1217,6 +1234,13 @@ def source_provider_data(
 
     _source_provider = source_providers[requested_provider]
     fixture_store["source_provider_data"] = _source_provider
+    register_redacted_secrets(
+        collect_configured_secrets(
+            config=request.config,
+            source_provider_data=_source_provider,
+            source_providers=source_providers,
+        )
+    )
     return _source_provider
 
 
