@@ -569,6 +569,22 @@ def teardown_resources(
     return leftovers
 
 
+def _resolve_junit_xml_path(session: pytest.Session) -> Path | None:
+    """Resolve the JUnit XML path using pytest's LogXML expansion rules.
+
+    Args:
+        session (pytest.Session): The pytest session containing config options.
+
+    Returns:
+        Path | None: Normalized absolute JUnit XML path, or None when --junitxml is unset.
+    """
+    xml_path_raw = getattr(session.config.option, "xmlpath", None)
+    if not xml_path_raw:
+        return None
+    expanded = os.path.expanduser(os.path.expandvars(str(xml_path_raw)))
+    return Path(os.path.normpath(os.path.abspath(expanded)))
+
+
 def enrich_junit_xml(session: pytest.Session) -> None:
     """Read JUnit XML, send to server for analysis, write enriched XML back.
 
@@ -579,16 +595,15 @@ def enrich_junit_xml(session: pytest.Session) -> None:
     Args:
         session: The pytest session containing config options.
     """
-    xml_path_raw = getattr(session.config.option, "xmlpath", None)
-    if not xml_path_raw:
+    xml_path = _resolve_junit_xml_path(session=session)
+    if xml_path is None:
         LOGGER.warning("xunit file not found; pass --junitxml. Skipping AI analysis enrichment")
         return
 
-    xml_path = Path(xml_path_raw)
     if not xml_path.exists():
         LOGGER.warning(
             "xunit file not found under %s. Skipping AI analysis enrichment",
-            xml_path_raw,
+            xml_path,
         )
         return
 
@@ -852,12 +867,8 @@ def sanitize_junit_xml(session: pytest.Session) -> None:
     if getattr(session.config, "workerinput", None) is not None:
         return
 
-    xml_path_raw = getattr(session.config.option, "xmlpath", None)
-    if not xml_path_raw:
-        return
-
-    xml_path = Path(os.path.expandvars(os.path.expanduser(str(xml_path_raw))))
-    if not xml_path.is_file():
+    xml_path = _resolve_junit_xml_path(session=session)
+    if xml_path is None or not xml_path.is_file():
         return
 
     raw_xml = xml_path.read_text(encoding="utf-8")

@@ -121,9 +121,9 @@ In real failure runs, the XML is much more informative because it includes loggi
 The suite redacts credentials across four output paths so secrets do not leak into CI logs, terminal output, or JUnit artifacts:
 
 - **Logging handlers (`utilities/logger.py`).** `setup_logging()` attaches `_CredentialRedactingFilter` to both the console `StreamHandler` and the rotating `pytest-tests.log` `RotatingFileHandler`. On every `LogRecord`, the filter renders lazy `%`-formatted `record.args` before masking, formats and masks `exc_info`/`exc_text` tracebacks, and masks `stack_info` through `redact_credentials()`.
-- **Registered secrets (`conftest.py`, `utilities/pytest_utils.py`).** `pytest_sessionstart` calls `register_redacted_secrets(collect_configured_secrets(config=session.config))`, and `source_provider_data` registers again once a source provider (including a pool member) is resolved, passing `source_providers` so `clone_provider` secrets are also registered in pool mode. `collect_configured_secrets()` gathers values from `resolve_cluster_credential("cluster_password")`, environment variables (`CLUSTER_PASSWORD`, `OPENSHIFT_PYTHON_WRAPPER_TOKEN`, `COPYOFFLOAD_ESXI_PASSWORD`, `AAP_TOKEN`, and JSON dict entries in `COPYOFFLOAD_STORAGE_SECRET_EXTRA` whose own key matches the credential-key pattern), `py_config` keys (`cluster_password`, `aap_token`), VM `luks_passphrase` entries in `tests_params`, and credential-like keys (`password`, `passphrase`, `secret`, `token`, `api_key`, `apikey`, `api-key`) in the configured source provider and its `clone_provider`, walking nested mappings such as `storage_secret_extra` and skipping non-secret settings such as `"STORAGE_SKIP_SSL_VERIFICATION": "true"`. `register_redacted_secrets()` skips secrets shorter than 4 characters (after stripping whitespace) and bare credential keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`), and registers raw, HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped variants sorted longest-first. `redact_credentials()` runs prefix and assignment patterns first (masking `Authorization: Bearer/Basic` and `Bearer` tokens, `--password`/`--passphrase`/`--token`/`--secret`/`--api-key` flags, HTTP(S) URL userinfo passwords, and `:`/`=` assignments for `password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, and `authorization` in plain, quoted, backslash-escaped, and HTML-entity-quoted forms with `*****`), then replaces registered literal secrets with `***`.
+- **Registered secrets (`conftest.py`, `utilities/pytest_utils.py`).** `pytest_sessionstart` calls `register_redacted_secrets(collect_configured_secrets(config=session.config))`, and `source_provider_data` registers again once a source provider (including a pool member) is resolved, passing `source_providers` so `clone_provider` secrets are also registered in pool mode. `collect_configured_secrets()` gathers values from `resolve_cluster_credential("cluster_password")`, environment variables (`CLUSTER_PASSWORD`, `OPENSHIFT_PYTHON_WRAPPER_TOKEN`, `COPYOFFLOAD_ESXI_PASSWORD`, `AAP_TOKEN`, and JSON dict entries in `COPYOFFLOAD_STORAGE_SECRET_EXTRA` whose own key matches the credential-key pattern), `py_config` keys (`cluster_password`, `aap_token`), VM `luks_passphrase` entries in `tests_params`, and credential-like keys (`password`, `passphrase`, `secret`, `token`, `api_key`, `apikey`, `api-key`) in the configured source provider and its `clone_provider`, walking nested mappings such as `storage_secret_extra` and skipping non-secret settings such as `"STORAGE_SKIP_SSL_VERIFICATION": "true"`. `register_redacted_secrets()` skips blank values and stores raw, HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped variants sorted longest-first. Secrets shorter than 4 characters after stripping whitespace and bare credential keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`) are not discarded; they are compiled into a separate bounded-pattern registry (`(?<![A-Za-z0-9_])<variant>(?![A-Za-z0-9_])`) while longer non-keyword secrets go into the standard literal registry. `redact_credentials()` runs prefix and assignment patterns first (masking `Authorization: Bearer/Basic` and `Bearer` tokens, `--password`/`--passphrase`/`--token`/`--secret`/`--api-key` flags, HTTP(S) URL userinfo passwords, and `:`/`=` assignments for `password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, and `authorization` in plain, quoted, backslash-escaped, and HTML-entity-quoted forms with `*****`), then replaces registered literal secrets with `***`, and finally replaces bounded-pattern matches with `***`.
 - **Pytest failure/collection reports and console tracebacks (`conftest.py`, `utilities/pytest_utils.py`).** `pytest_runtest_makereport` calls `sanitize_test_report()` on every `setup`, `call`, and `teardown` report, and `pytest_collectreport` (`tryfirst=True`) calls it on failed collection reports before reporting plugins consume them. `sanitize_test_report()` redacts `report.sections`, `wasxfail`, string or 3-tuple `longrepr`, and structured `ExceptionRepr` / `ExceptionChainRepr` tracebacks (code lines, crash messages, local variable displays, section text, and function arguments whose parameter names match credential keys, masked to `*****`).
-- **JUnit XML (`conftest.py`, `utilities/pytest_utils.py`).** In the post-yield `finally` block of `pytest_sessionfinish`, `sanitize_junit_xml()` parses `junit-report.xml` as an XML tree, redacts element text, tails, and attribute values in place, and writes UTF-8 bytes with an explicit `encoding="utf-8"` XML declaration before `enrich_junit_xml()` runs. It skips xdist workers (`workerinput` present) so only the controller or single-process runner that owns `LogXML` rewrites `junit-report.xml`.
+- **JUnit XML (`conftest.py`, `utilities/pytest_utils.py`).** Both `sanitize_junit_xml()` and `enrich_junit_xml()` resolve `--junitxml` via `_resolve_junit_xml_path()` using pytest's `LogXML` expansion rules: `os.path.expanduser(os.path.expandvars(...))`, then `os.path.normpath(os.path.abspath(...))`. In the post-yield `finally` block of `pytest_sessionfinish`, `sanitize_junit_xml()` parses the resolved JUnit XML file as an XML tree, redacts element text, tails, and attribute values in place, and writes UTF-8 bytes with an explicit `encoding="utf-8"` XML declaration before `enrich_junit_xml()` runs. It skips xdist workers when `workerinput` is present so only the controller or single-process runner that owns `LogXML` rewrites the file.
 
 For the full list of secret sources and handling practices, see [Optional Integrations And Secrets](optional-integrations-and-secrets.html#automatic-credential-redaction).
 
@@ -132,7 +132,7 @@ For the full list of secret sources and handling practices, see [Optional Integr
 When you pass `--analyze-with-ai`, the suite runs `sanitize_junit_xml()` first, then posts the sanitized JUnit XML to a **rootcoz** server and writes the enriched XML back to the same
 file. rootcoz is an external service, not part of this repository; this page only documents the client half of the contract.
 
-```572:627:utilities/pytest_utils.py
+```588:642:utilities/pytest_utils.py
 def enrich_junit_xml(session: pytest.Session) -> None:
     """Read JUnit XML, send to server for analysis, write enriched XML back.
 
@@ -143,16 +143,15 @@ def enrich_junit_xml(session: pytest.Session) -> None:
     Args:
         session: The pytest session containing config options.
     """
-    xml_path_raw = getattr(session.config.option, "xmlpath", None)
-    if not xml_path_raw:
+    xml_path = _resolve_junit_xml_path(session=session)
+    if xml_path is None:
         LOGGER.warning("xunit file not found; pass --junitxml. Skipping AI analysis enrichment")
         return
 
-    xml_path = Path(xml_path_raw)
     if not xml_path.exists():
         LOGGER.warning(
             "xunit file not found under %s. Skipping AI analysis enrichment",
-            xml_path_raw,
+            xml_path,
         )
         return
 

@@ -17,8 +17,11 @@ from utilities.data_collector import redact_secret
 
 LOGGER = logging.getLogger(__name__)
 
+_REDACTED_VALUE = "***"
+
 _REGISTERED_SECRETS_LOCK = threading.Lock()
 _registered_secrets: tuple[str, ...] = ()
+_registered_bounded_patterns: tuple[re.Pattern[str], ...] = ()
 
 # Credential keys whose value must never reach the console or the log file. simple_logger ships the
 # redaction filter, so masking belongs on the handlers every record passes through - not in the
@@ -38,11 +41,11 @@ _ASSIGNMENT_LOG_KEYS: list[str] = [
     "apikey",
     "authorization",
 ]
-# Minimum length for literal substring registration; shorter values (such as "a" or "123")
-# would corrupt unrelated log messages, while pattern redaction still masks assigned credentials.
+# Minimum length for unrestricted literal substring registration; shorter values (such as "a" or
+# "123") use bounded-token matching so they are still masked without corrupting unrelated words.
 _MIN_REGISTERED_SECRET_LEN = 4
-# Common credential keywords that must never be registered as global literal substrings,
-# preventing ordinary log prose or key names from being corrupted.
+# Common credential keywords that must use bounded-token matching rather than global literal
+# substring replacement, preventing ordinary compound identifiers from being corrupted.
 _EXCLUDED_LITERAL_SECRETS: frozenset[str] = frozenset({*_ASSIGNMENT_LOG_KEYS, "pass"})
 # "Authorization: Bearer <jwt>" and "Authorization: Basic <base64>" put the credential after the
 # scheme, but a bare "basic" is ordinary prose ("basic pod info"), so only bearer stands alone.
@@ -78,45 +81,74 @@ _COMPILED_ASSIGNMENT_LOG_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
-def register_redacted_secrets(secrets: Iterable[str]) -> None:
-    """Register literal secret strings for redaction across logs and test reports.
+def _secret_variants(secret: str) -> tuple[str, ...]:
+    """Return raw and escaped string representations of a secret.
 
-    Ignores secrets shorter than ``_MIN_REGISTERED_SECRET_LEN`` (after stripping whitespace) or
-    matching common credential keywords in ``_EXCLUDED_LITERAL_SECRETS`` so global substring
-    replacement cannot corrupt ordinary log prose. For each eligible secret, stores raw,
-    HTML-escaped, backslash-escaped, Python-repr, and JSON-escaped representations, sorted
+    Args:
+        secret (str): Raw secret string.
+
+    Returns:
+        tuple[str, ...]: Raw, HTML-escaped, backslash-escaped, Python-repr, and JSON-escaped forms.
+    """
+    return (
+        secret,
+        html.escape(secret, quote=True),
+        secret.replace("\\", "\\\\"),
+        repr(secret)[1:-1],
+        json.dumps(secret)[1:-1],
+    )
+
+
+def register_redacted_secrets(secrets: Iterable[str]) -> None:
+    """Register secret strings for redaction across logs and test reports.
+
+    Secrets shorter than ``_MIN_REGISTERED_SECRET_LEN`` (after stripping whitespace) or matching
+    common credential keywords in ``_EXCLUDED_LITERAL_SECRETS`` are compiled as bounded-token
+    patterns so standalone values are still masked without corrupting surrounding words. Longer
+    non-keyword secrets are registered for unrestricted literal replacement. For each secret, raw,
+    HTML-escaped, backslash-escaped, Python-repr, and JSON-escaped representations are stored
     longest-first so longer secrets mask before shorter substrings.
 
     Args:
         secrets (Iterable[str]): Secret strings to register for masking.
     """
-    candidates: set[str] = set()
+    literal_candidates: set[str] = set()
+    bounded_candidates: set[str] = set()
     for secret in secrets:
         stripped = secret.strip()
-        if len(stripped) < _MIN_REGISTERED_SECRET_LEN or stripped.lower() in _EXCLUDED_LITERAL_SECRETS:
+        if not stripped:
             continue
-        candidates.update((
-            secret,
-            html.escape(secret, quote=True),
-            secret.replace("\\", "\\\\"),
-            repr(secret)[1:-1],
-            json.dumps(secret)[1:-1],
-        ))
+        variants = _secret_variants(secret=secret)
+        if len(stripped) < _MIN_REGISTERED_SECRET_LEN or stripped.lower() in _EXCLUDED_LITERAL_SECRETS:
+            bounded_candidates.update(variants)
+        else:
+            literal_candidates.update(variants)
 
-    if not candidates:
+    if not literal_candidates and not bounded_candidates:
         return
 
     with _REGISTERED_SECRETS_LOCK:
-        global _registered_secrets
-        merged = set(_registered_secrets) | candidates
-        _registered_secrets = tuple(sorted(merged, key=lambda value: (-len(value), value)))
+        global _registered_secrets, _registered_bounded_patterns
+        if literal_candidates:
+            merged = set(_registered_secrets) | literal_candidates
+            _registered_secrets = tuple(sorted(merged, key=lambda value: (-len(value), value)))
+        if bounded_candidates:
+            existing_by_pattern = {pattern.pattern: pattern for pattern in _registered_bounded_patterns}
+            for variant in bounded_candidates:
+                regex_str = rf"(?<![A-Za-z0-9_]){re.escape(variant)}(?![A-Za-z0-9_])"
+                if regex_str not in existing_by_pattern:
+                    existing_by_pattern[regex_str] = re.compile(regex_str)
+            _registered_bounded_patterns = tuple(
+                existing_by_pattern[key] for key in sorted(existing_by_pattern, key=lambda value: (-len(value), value))
+            )
 
 
 def redact_credentials(text: str) -> str:
-    """Mask credential patterns and registered literal secrets in text.
+    """Mask credential patterns and registered secrets in text.
 
-    Pattern-based redaction runs before literal secret replacement so a registered
-    secret can never alter a credential key name before its assigned value is masked.
+    Pattern-based redaction runs first so credential key names remain intact while their assigned
+    values are masked. Registered literal secrets are replaced next, followed by bounded-token
+    patterns for short and keyword-valued secrets.
 
     Args:
         text (str): Text that may contain credentials.
@@ -131,9 +163,12 @@ def redact_credentials(text: str) -> str:
 
     with _REGISTERED_SECRETS_LOCK:
         registered = _registered_secrets
+        bounded_patterns = _registered_bounded_patterns
 
     for secret in registered:
         text = redact_secret(text=text, secret=secret)
+    for bounded_pattern in bounded_patterns:
+        text = bounded_pattern.sub(_REDACTED_VALUE, text)
     return text
 
 

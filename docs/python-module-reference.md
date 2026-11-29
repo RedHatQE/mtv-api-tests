@@ -76,10 +76,12 @@ tracking — required when a test archives and deletes a Plan mid-run.
 ### `utilities/logger.py`
 
 `setup_logging()` configures the queue-backed suite logger and attaches `_CredentialRedactingFilter` to both the console `StreamHandler` and the rotating file handler, redacting
-log messages (including lazy `%`-formatted `record.args`), `exc_info`/`exc_text` tracebacks, and `stack_info`. `register_redacted_secrets()` skips values shorter than 4
-characters (after stripping whitespace) and bare credential keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`),
-and registers raw, HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped forms sorted longest-first. `redact_credentials()` applies credential prefix and assignment
-patterns first (masking with `*****`), then replaces registered literal secrets with `***`. `separator()` prints a visual break between long-running phases.
+log messages (including lazy `%`-formatted `record.args`), `exc_info`/`exc_text` tracebacks, and `stack_info`. `register_redacted_secrets()` skips blank values and stores raw,
+HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped forms sorted longest-first. Secrets shorter than 4 characters after stripping whitespace and bare credential
+keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`) are compiled into a separate bounded-pattern registry
+(`(?<![A-Za-z0-9_])<variant>(?![A-Za-z0-9_])`) instead of being discarded, while longer non-keyword secrets go into the standard literal registry. `redact_credentials()` applies
+credential prefix and assignment patterns first (masking with `*****`), then replaces registered literal secrets with `***`, and finally replaces bounded-pattern matches with
+`***`. `separator()` prints a visual break between long-running phases.
 
 ### `utilities/naming.py`
 
@@ -275,9 +277,11 @@ Inventory-side waits that keep plan data consistent with Forklift's view: `force
 VM `luks_passphrase`, and configured providers for `register_redacted_secrets()`, accepting optional `source_providers` so `clone_provider` secrets are also registered in pool
 mode; nested mappings such as `storage_secret_extra` and `COPYOFFLOAD_STORAGE_SECRET_EXTRA` only contribute values whose own key matches `password`, `passphrase`, `secret`,
 `token`, `api_key`, `apikey`, or `api-key`), `sanitize_test_report()` (redacts pytest test and collection reports, including captured sections, `wasxfail`, `longrepr`, and
-structured tracebacks, called from `pytest_runtest_makereport` and `pytest_collectreport`), `sanitize_junit_xml()` (parses `junit-report.xml`, redacts element text, tails, and
+structured tracebacks, called from `pytest_runtest_makereport` and `pytest_collectreport`), `sanitize_junit_xml()` (parses the JUnit XML file, redacts element text, tails, and
 attributes in place, and writes UTF-8 bytes with an explicit `encoding="utf-8"` XML declaration before `enrich_junit_xml()`, skipping xdist workers with `workerinput` present so
-only the controller or single-process runner that owns `LogXML` rewrites the file), and `enrich_junit_xml()`.
+only the controller or single-process runner that owns `LogXML` rewrites the file), and `enrich_junit_xml()`. Both `sanitize_junit_xml()` and `enrich_junit_xml()` resolve
+`--junitxml` through `_resolve_junit_xml_path()` using pytest's `LogXML` expansion rules: `os.path.expanduser(os.path.expandvars(...))`, then
+`os.path.normpath(os.path.abspath(...))`.
 
 ### `utilities/must_gather.py`
 
