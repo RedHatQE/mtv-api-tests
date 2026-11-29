@@ -96,6 +96,13 @@ _TERMINAL_VMI_PHASES: frozenset[str] = frozenset({
     VirtualMachineInstance.Status.SUCCEEDED,
     VirtualMachineInstance.Status.FAILED,
 })
+_KUBE_PROBE_ERRORS: tuple[type[BaseException], ...] = (
+    ApiException,
+    DynamicApiError,
+    MaxRetryError,
+    OSError,
+    ProtocolError,
+)
 
 # MTV deletes the failed objects (``deleteVmOnFailMigration``) before must-gather runs, so the
 # evidence of a failed plan is captured on the Failed poll, while it still exists.
@@ -829,27 +836,32 @@ def _confirm_unschedulable_destination_vm(plan: Plan, hits_by_vm: dict[str, int]
         raise MigrationVmUnschedulableError(vm_name=vm_name, scheduler_message=scheduler_message)
 
 
-def _get_active_plan_pod_nodes(plan: Plan) -> dict[str, str] | None:
+def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
     """Map active migration pods and destination VMIs for ``plan`` to their hosting nodes.
 
     Only pods strictly owned by this plan's Migration and destination VMIs for this plan's
-    VMs are included so unrelated workloads or nodes cannot trigger a false failure.
+    VMs are included so unrelated workloads or nodes cannot trigger a false failure. Pod and
+    VMI listings are isolated so a transient failure in one still checks results from the other.
 
     Args:
         plan (Plan): Plan whose migration is being waited on.
 
     Returns:
-        dict[str, str] | None: Mapping of active pod/VMI name to node name, or ``None`` when
-            cluster state could not be read on this cycle.
+        tuple[dict[str, str], bool]: ``(pod_nodes, complete)`` where ``pod_nodes`` maps active
+            pod/VMI name to node name and ``complete`` is ``True`` only when both listings
+            succeeded (so callers only prune stale hit counters on a complete snapshot).
     """
     namespace = _plan_target_namespace(plan=plan)
     if namespace is None:
-        return None
+        return {}, False
 
     pod_nodes: dict[str, str] = {}
-    try:
-        pod_selector = _plan_pod_label_selector(plan=plan)
-        if "migration=" in pod_selector:
+    pods_readable = True
+    vmis_readable = True
+
+    pod_selector = _plan_pod_label_selector(plan=plan)
+    if "migration=" in pod_selector:
+        try:
             for pod in Pod.get(client=plan.client, namespace=namespace, label_selector=pod_selector):
                 pod_instance = pod.instance
                 pod_status = pod_instance.status
@@ -860,9 +872,15 @@ def _get_active_plan_pod_nodes(plan: Plan) -> dict[str, str] | None:
                 node_name = pod_spec.get("nodeName") if pod_spec is not None else None
                 if node_name:
                     pod_nodes[pod.name] = node_name
+        except _KUBE_PROBE_ERRORS as err:
+            pods_readable = False
+            LOGGER.info(f"Could not list active migration pods for plan '{plan.name}': {err}")
+    else:
+        pods_readable = False
 
-        destination_vm_names = _get_destination_vm_names(plan=plan)
-        if destination_vm_names:
+    destination_vm_names = _get_destination_vm_names(plan=plan)
+    if destination_vm_names:
+        try:
             for vmi in VirtualMachineInstance.get(client=plan.client, namespace=namespace):
                 if vmi.name not in destination_vm_names:
                     continue
@@ -873,11 +891,11 @@ def _get_active_plan_pod_nodes(plan: Plan) -> dict[str, str] | None:
                 node_name = vmi_status.get("nodeName") if vmi_status is not None else None
                 if node_name:
                     pod_nodes.setdefault(vmi.name, node_name)
-    except (ApiException, DynamicApiError, MaxRetryError, OSError, ProtocolError) as err:
-        LOGGER.info(f"Could not inspect active migration pods for plan '{plan.name}', skipping node check: {err}")
-        return None
+        except _KUBE_PROBE_ERRORS as err:
+            vmis_readable = False
+            LOGGER.info(f"Could not list destination VMIs for plan '{plan.name}': {err}")
 
-    return pod_nodes
+    return pod_nodes, pods_readable and vmis_readable
 
 
 def _read_node_not_ready_condition(
@@ -899,7 +917,7 @@ def _read_node_not_ready_condition(
         node = Node(client=client, name=node_name)
         node_status = node.instance.status
         conditions = (node_status.get("conditions") or []) if node_status is not None else []
-    except (ApiException, DynamicApiError, NotFoundError, MaxRetryError, OSError, ProtocolError) as err:
+    except (NotFoundError, *_KUBE_PROBE_ERRORS) as err:
         LOGGER.info(f"Could not read Node '{node_name}' status, skipping node-readiness update: {err}")
         return False, None
 
@@ -923,7 +941,8 @@ def _confirm_migration_pod_node_ready(
     """Confirm nodes hosting this plan's active migration pods remain Ready, failing fast if not.
 
     Counts consecutive NotReady observations per ``(pod_name, node_name)`` pair and resets
-    counters whenever a pod finishes/disappears or its hosting node recovers to ``Ready=True``.
+    counters whenever a pod finishes/disappears (on a complete listing) or its hosting node
+    recovers to ``Ready=True``.
 
     Args:
         plan (Plan): Plan whose migration is being waited on.
@@ -935,13 +954,11 @@ def _confirm_migration_pod_node_ready(
         MigrationNodeNotReadyError: When the node hosting an active migration pod or VMI stays
             NotReady for ``_NODE_NOT_READY_CONFIRMATIONS_REQUIRED`` consecutive checks.
     """
-    pod_nodes = _get_active_plan_pod_nodes(plan=plan)
-    if pod_nodes is None:
-        return
-
+    pod_nodes, complete = _get_active_plan_pod_nodes(plan=plan)
     active_pairs: set[tuple[str, str]] = set(pod_nodes.items())
-    for stale_pair in [pair for pair in hits_by_pod if pair not in active_pairs]:
-        del hits_by_pod[stale_pair]
+    if complete:
+        for stale_pair in [pair for pair in hits_by_pod if pair not in active_pairs]:
+            del hits_by_pod[stale_pair]
 
     node_checks: dict[str, tuple[bool, tuple[str, str, str] | None]] = {}
     for pod_name, node_name in sorted(active_pairs):
