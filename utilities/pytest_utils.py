@@ -62,14 +62,11 @@ _SECRET_ENV_VARS: tuple[str, ...] = (
     "AAP_TOKEN",
 )
 _SECRET_PY_CONFIG_KEYS: tuple[str, ...] = ("cluster_password", "aap_token")
-# Structural JUnit attributes hold durations, counts, timestamps, and identifiers consumed by
+# Structural JUnit attributes holding numeric counts, durations, and timestamps consumed by
 # CI/reporting tools; short numeric secrets (e.g. "0", "1") must never corrupt them.
 _JUNIT_STRUCTURAL_ATTRS: frozenset[str] = frozenset({
-    "classname",
     "errors",
     "failures",
-    "hostname",
-    "name",
     "skipped",
     "tests",
     "time",

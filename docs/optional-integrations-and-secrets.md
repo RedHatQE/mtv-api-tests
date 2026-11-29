@@ -48,7 +48,7 @@ in `.rootcoz/settings.json`.
 
 From `utilities/pytest_utils.py`:
 
-```101:122:utilities/pytest_utils.py
+```98:119:utilities/pytest_utils.py
 def setup_ai_analysis(session: pytest.Session) -> None:
     """Configure AI analysis for test failure reporting.
 
@@ -88,7 +88,7 @@ back to the same file.
 
 From `utilities/pytest_utils.py`:
 
-```620:640:utilities/pytest_utils.py
+```617:637:utilities/pytest_utils.py
     server_url = os.environ["ROOTCOZ_SERVER_URL"]
     raw_xml = xml_path.read_text()
 
