@@ -904,8 +904,8 @@ def _list_pods_for_selector(
             status and spec are dynamic Kubernetes ``ResourceField`` objects, hence ``Any``.
     """
     return [
-        (pod.name, pod.instance.status, pod.instance.spec)
-        for pod in Pod.get(client=client, namespace=namespace, label_selector=label_selector)
+        (pod.metadata.name, pod.status, pod.spec)
+        for pod in Pod.get(client=client, namespace=namespace, label_selector=label_selector, raw=True)
     ]
 
 
@@ -954,13 +954,13 @@ def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
             pods_readable = False
             LOGGER.info(f"Could not list active migration pods for plan '{plan.name}' ({pod_selector}): {err}")
 
-    destination_vm_names = _get_destination_vm_names(plan=plan)
-    if destination_vm_names:
-        try:
+    try:
+        destination_vm_names = read_with_deadline(probe=lambda: _get_destination_vm_names(plan=plan))
+        if destination_vm_names:
             vmis = read_with_deadline(
                 probe=lambda: [
-                    (vmi.name, vmi.instance.status)
-                    for vmi in VirtualMachineInstance.get(client=plan.client, namespace=namespace)
+                    (vmi.metadata.name, vmi.status)
+                    for vmi in VirtualMachineInstance.get(client=plan.client, namespace=namespace, raw=True)
                 ]
             )
             for vmi_name, vmi_status in vmis:
@@ -972,9 +972,9 @@ def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
                 node_name = vmi_status.get("nodeName") if vmi_status is not None else None
                 if node_name:
                     pod_nodes.setdefault(vmi_name, node_name)
-        except _KUBE_PROBE_ERRORS as err:
-            vmis_readable = False
-            LOGGER.info(f"Could not list destination VMIs for plan '{plan.name}': {err}")
+    except _KUBE_PROBE_ERRORS as err:
+        vmis_readable = False
+        LOGGER.info(f"Could not list destination VMIs for plan '{plan.name}': {err}")
 
     return pod_nodes, pods_readable and vmis_readable
 
