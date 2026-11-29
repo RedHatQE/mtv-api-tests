@@ -164,7 +164,7 @@ The standard migration classes all use the same shape. The cold sanity test is t
     ids=["rhel8"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestSanityColdMtvMigration:
+class TestSanityColdMtvMigration(PostMigrationChecksMixin):
     """Cold migration test - sanity check."""
 
     storage_map: StorageMap
@@ -172,13 +172,13 @@ class TestSanityColdMtvMigration:
     plan_resource: Plan
 ```
 
-From there, the class follows the same five steps every time:
+From there, the class defines four setup/migration steps and inherits post-migration validation from `PostMigrationChecksMixin`:
 
 1. `test_create_storagemap()` builds the `StorageMap` with `get_storage_migration_map()`.
 2. `test_create_networkmap()` builds the `NetworkMap` with `get_network_migration_map()`.
 3. `test_create_plan()` populates VM IDs and creates the MTV `Plan` with `create_plan_resource()`.
 4. `test_migrate_vms()` starts the migration with `execute_migration()`.
-5. `test_check_vms()` validates the result with `check_vms()`.
+5. Inherited `test_check_*` methods from `PostMigrationChecksMixin` validate each migrated VM attribute independently (inapplicable checks are deselected at collection time in `conftest.py`).
 
 That pattern is consistent across:
 
@@ -189,39 +189,39 @@ That pattern is consistent across:
 - `tests/copyoffload/test_copyoffload_migration.py`
 - `tests/hooks/test_post_hook_retain_failed_vm.py`
 
-The shared state also stays consistent: classes store `storage_map`, `network_map`, and `plan_resource` on the class itself so later steps can reuse them.
+The shared state also stays consistent: classes store `storage_map`, `network_map`, and `plan_resource` on the class itself so later steps and `PostMigrationChecksMixin` can reuse them.
 
-> **Warning:** Keep `@pytest.mark.incremental` on these classes. The steps depend on each other, and the suite is written to stop later steps cleanly when an earlier one fails.
+> **Warning:** Keep `@pytest.mark.incremental` on these classes. Setup and migration steps depend on each other and xfail later steps when an earlier one fails, while `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` lets sibling `test_check_*` methods run independently after migration succeeds.
 
 ### Feature patterns
 
-Most features still start from the five steps; they insert one verification step, or replace the migration step when the product behavior lives somewhere else. These are the
+Most features still start from the four setup/migration steps plus `PostMigrationChecksMixin`; they insert one verification step, add subclass `test_check_*` methods, or replace the migration step when the product behavior lives somewhere else. These are the
 patterns the suite actually uses.
 
 | Pattern | Steps | Used by |
 | --- | --- | --- |
 | 4-step plan readiness | `verify_<feature>` -> storagemap -> networkmap -> plan | `tests/cold/test_ca_crt_migration.py` |
-| 5-step base | storagemap -> networkmap -> plan -> migrate -> check_vms | most cold and warm classes |
+| Base migration + mixin checks | storagemap -> networkmap -> plan -> migrate -> inherited `test_check_*` | most cold and warm classes |
 | 6-step plan archive PVC cleanup | storagemap -> networkmap -> plan -> migrate (expected fail) -> archive_and_delete -> verify_pvc_cleanup | `tests/plan_lifecycle/test_plan_archive_pvc_cleanup.py` |
-| 6-step shared disk (Linux) | storagemap -> networkmap -> plan -> migrate -> verify_shared_disk_data -> check_vms | `tests/shared_disk/test_shared_disk_rhel_migration.py` |
-| 7-step shared disk (Windows) | label_shared_disk -> storagemap -> networkmap -> plan -> migrate -> verify_shared_disk_data -> check_vms | `tests/shared_disk/test_shared_disk_windows_migration.py` |
-| 6-step copy-offload | storagemap -> networkmap -> plan -> migrate -> check_xcopy_used -> check_vms | `tests/copyoffload/test_copyoffload_migration.py` |
-| 7-step copy-offload throttling | storagemap -> networkmap -> plan -> migrate -> verify_populator_throttling -> check_xcopy_used -> check_vms | populator-inflight classes |
-| 8-step copy-offload VM + populator throttling | storagemap -> networkmap -> plan -> migrate -> verify_vm_inflight_throttling -> verify_populator_throttling -> check_xcopy_used -> check_vms | MTV-777 combined classes |
-| 7-step copy-offload dedicated host | storagemap -> networkmap -> plan -> migrate -> verify_dedicated_migration_host -> check_xcopy_used -> check_vms | dedicated-migration-host classes |
-| 6-step LUKS | storagemap -> networkmap -> plan -> migrate -> verify_luks_encryption -> check_vms | `tests/luks/test_luks_cold_migration.py` |
-| 6-step XFS | storagemap -> networkmap -> plan -> migrate -> verify_xfs_version -> check_vms | `tests/cold/test_cold_migration_xfs.py`, `tests/warm/test_warm_migration_xfs.py` |
-| 6-step root-disk selection | storagemap -> networkmap -> plan -> migrate -> verify_selected_root_os -> check_vms | `tests/cold/test_cold_migration_root_disk.py` |
+| Shared disk (Linux) | storagemap -> networkmap -> plan -> migrate -> verify_shared_disk_data -> inherited `test_check_*` | `tests/shared_disk/test_shared_disk_rhel_migration.py` |
+| Shared disk (Windows) | label_shared_disk -> storagemap -> networkmap -> plan -> migrate -> verify_shared_disk_data -> inherited `test_check_*` | `tests/shared_disk/test_shared_disk_windows_migration.py` |
+| Copy-offload | storagemap -> networkmap -> plan -> migrate -> `test_check_xcopy_used` -> inherited `test_check_*` | `tests/copyoffload/test_copyoffload_migration.py` |
+| Copy-offload throttling | storagemap -> networkmap -> plan -> migrate -> verify_populator_throttling -> `test_check_xcopy_used` -> inherited `test_check_*` | populator-inflight classes |
+| Copy-offload VM + populator throttling | storagemap -> networkmap -> plan -> migrate -> verify_vm_inflight_throttling -> verify_populator_throttling -> `test_check_xcopy_used` -> inherited `test_check_*` | MTV-777 combined classes |
+| Copy-offload dedicated host | storagemap -> networkmap -> plan -> migrate -> verify_dedicated_migration_host -> `test_check_xcopy_used` -> inherited `test_check_*` | dedicated-migration-host classes |
+| LUKS | storagemap -> networkmap -> plan -> migrate -> verify_luks_encryption -> inherited `test_check_*` | `tests/luks/test_luks_cold_migration.py` |
+| XFS | storagemap -> networkmap -> plan -> migrate -> verify_xfs_version -> inherited `test_check_*` | `tests/cold/test_cold_migration_xfs.py`, `tests/warm/test_warm_migration_xfs.py` |
+| Root-disk selection | storagemap -> networkmap -> plan -> migrate -> verify_selected_root_os -> inherited `test_check_*` | `tests/cold/test_cold_migration_root_disk.py` |
 
 A few details that matter when you reuse these:
 
 - **Plan readiness.** When the feature under test is exercised during provider or plan creation, no migration runs. Plan readiness is the proof. `TestCaCrtColdMigration` has
 `test_verify_ca_crt_secret`, then storagemap, networkmap, and plan, and nothing else.
 - **Plan archive PVC cleanup.** The migration step expects `MigrationPlanExecError` and asserts leftover `DataVolume` and PVC objects exist before archiving. Then the Plan is
-archived, verified to reach the `Archived` condition, deleted, and unregistered from teardown. There is no `test_check_vms` step. `test_verify_pvc_cleanup` must delete the
+archived, verified to reach the `Archived` condition, deleted, and unregistered from teardown. The class does not inherit `PostMigrationChecksMixin`. `test_verify_pvc_cleanup` must delete the
 destination VM that the failure left behind before polling for orphans, because that VM owns a `DataVolume` and a `PVC` and would mask the result. Isolate the run with
 `vm_target_namespace` in the plan config, not with a fixture that overwrites `prepared_plan["_vm_target_namespace"]`.
-- **Shared disk.** Linux tests insert `test_verify_shared_disk_data` before `test_check_vms`, using `verify_shared_disk_data()` from `utilities/shared_disk.py`. Windows tests
+- **Shared disk.** Linux tests insert `test_verify_shared_disk_data` before the inherited `test_check_*` methods, using `verify_shared_disk_data()` from `utilities/shared_disk.py`. Windows tests
 additionally prepend `test_label_shared_disk`, which labels the shared NTFS volume on the source VM through the VMware Guest Operations API before migration, and verify with
 `verify_shared_disk_data_windows()`.
 - **Copy-offload.** `test_check_xcopy_used` validates the transfer mechanism, not the migrated VM, which gives much clearer failure diagnostics. Use
@@ -421,71 +421,56 @@ provider implementation when the suite genuinely needs a new backend, not just a
 
 ## Extend Validation Coverage
 
-For most new test scenarios, the best place to add coverage is `utilities/post_migration.py`, not the `test_check_vms()` method itself.
+Post-migration checks live as focused `verify_*` functions in `utilities/post_migration.py` (taking `records: list[MigratedVmRecord]`) paired with `test_check_*` methods on `PostMigrationChecksMixin` in `utilities/post_migration_checks.py`.
 
-`check_vms()` is the central post-migration validator. It already covers:
+`PostMigrationChecksMixin` already covers 24 shared checks across:
 
-- provider SSL configuration for VMware, RHV, and OpenStack
-- power state
-- guest agent state
-- SSH connectivity
-- static IP preservation
-- NIC name preservation and disconnected-NIC state
-- node placement
-- VM labels
-- VM affinity
-- CPU and CPU features, and VBS status
-- memory
-- network mapping
-- storage mapping and PVC naming templates
-- snapshots
-- serial preservation
-- boot configuration
-- RHV-specific false-VM-power-off behavior
+- provider SSL configuration for VMware, RHV, and OpenStack (`test_check_provider_ssl`)
+- power state, Multus `networkName` form, guest agent state, and SSH connectivity
+- static IP preservation (`test_check_static_ip_preservation`) and vSphere NIC name preservation (`test_check_vsphere_nic_name_preservation`)
+- node placement, VM labels, and VM affinity
+- CPU features, Windows VBS status (`test_check_windows_vbs_status`), CPU, and memory
+- network mapping, storage mapping, and PVC naming templates
+- vSphere snapshots, SMBIOS serial preservation, disk serials, boot configuration, disconnected-NIC state, and warm Deep Inspection results (opt-in via `check_warm_deep_inspection = True` alongside `plan.get("warm_migration")`)
+- RHV false-VM-power-off checks (`test_check_rhv_false_vm_power_off`)
 
-The existing label, node-placement, and affinity checks show the pattern clearly:
+Each mixin method reuses `MigratedVmRecord` entries collected once per plan via `_get_migrated_vm_records()` and stored in the class-scoped `migrated_vm_records_cache` fixture in `conftest.py` (keyed by `(plan["_vm_target_namespace"], tuple(resolve_destination_vm_name(vm) for vm in plan["virtual_machines"]))` and cleared automatically on class teardown):
 
 ```python
-        if plan.get("target_node_selector") and labeled_worker_node:
-            try:
-                check_vm_node_placement(
-                    destination_vm=destination_vm,
-                    expected_node=labeled_worker_node["node_name"],
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_vm_node_placement - {str(exp)}")
-
-        if plan.get("target_labels") and target_vm_labels:
-            try:
-                check_vm_labels(
-                    destination_vm=destination_vm,
-                    expected_labels=target_vm_labels["vm_labels"],
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_vm_labels - {str(exp)}")
-
-        if plan.get("target_affinity"):
-            try:
-                check_vm_affinity(
-                    destination_vm=destination_vm,
-                    expected_affinity=plan["target_affinity"],
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_vm_affinity - {str(exp)}")
+def test_check_labels(
+    self,
+    prepared_plan: dict[str, Any],
+    source_provider: BaseProvider,
+    destination_provider: OCPProvider,
+    source_vms_namespace: str | None,
+    source_provider_inventory: ForkliftInventory,
+    target_vm_labels: dict[str, Any],
+    migrated_vm_records_cache: dict[tuple[str, tuple[str, ...]], list[MigratedVmRecord]],
+) -> None:
+    """Verify target labels are applied to migrated VMs."""
+    self._ensure_vms_migrated()
+    for plan, _storage_map, _network_map, _plan_resource in self._get_plan_targets(prepared_plan):
+        records = self._get_migrated_vm_records(
+            plan=plan,
+            source_provider=source_provider,
+            destination_provider=destination_provider,
+            source_vms_namespace=source_vms_namespace,
+            migrated_vm_records_cache=migrated_vm_records_cache,
+            source_provider_inventory=source_provider_inventory,
+        )
+        verify_vms_labels(records=records, plan=plan, target_vm_labels=target_vm_labels)
 ```
 
-When you want to add a new validation, the usual path is:
+When you add a new post-migration validation:
 
 1. Add a plan key to `tests/tests_config/config.py` if the validation is scenario-driven.
-2. Collect any setup-time data in `prepared_plan` or a dedicated fixture.
-3. Pass any plan-level MTV fields through `create_plan_resource()` if the validation depends on plan configuration.
-4. Add a focused helper such as `check_vm_labels()` or `check_pvc_names()` to `utilities/post_migration.py`.
-5. Call that helper from `check_vms()` behind an `if plan.get("your_key"):` guard.
+2. Collect any setup-time data in `prepared_plan` or a dedicated fixture, and pass plan-level MTV fields through `create_plan_resource()` when needed.
+3. Add a focused `verify_*` helper in `utilities/post_migration.py` (or a feature utility such as `utilities/guest_ip_mode.py`). Prefix checks scoped to one provider or OS with that name: `verify_vsphere_*`, `verify_rhv_*`, `verify_windows_*`, or `verify_linux_*`.
+4. Decide where the `test_check_*` method belongs:
+   - **Shared across suites:** add a `test_check_*` method to `PostMigrationChecksMixin` in `utilities/post_migration_checks.py`, register its name in `_POST_MIGRATION_CHECK_METHOD_NAMES` in `conftest.py`, and add its plan/provider gating in `_is_check_applicable_for_plan()` and `_is_check_applicable_for_provider()` (and `_PLAN_OPTION_ONLY_CHECKS` if it depends on an optional plan key).
+   - **Scenario-specific:** add a `test_check_*` method directly on the test class or feature mixin (for example, `TestColdNetworkIpModeLinuxMigration.test_check_linux_dhcp_ip_mode` or `TestConvertorSettingsMigration.test_check_instance_type`). Subclass `test_check_*` methods automatically run after shared mixin checks and can carry targeted markers such as `@pytest.mark.jira("MTV-7040", run=False)`.
 
-This keeps the test classes simple. The class still ends with `check_vms()`, and the validation logic stays in one place.
-
-> **Tip:** Negative-path tests should still keep the five-step flow. `tests/hooks/test_post_hook_retain_failed_vm.py` shows the pattern: wrap `execute_migration()` in
-`pytest.raises(MigrationPlanExecError)` when failure is expected, then decide whether `check_vms()` should still run based on where the failure happened.
+> **Tip:** Negative-path tests keep the same class structure. `tests/hooks/test_post_hook_retain_failed_vm.py` inherits `PostMigrationChecksMixin`, wraps `execute_migration()` in `pytest.raises(MigrationPlanExecError)`, and sets `self.__class__.should_check_vms = validate_hook_failure_and_check_vms(...)`. When `should_check_vms` is `False`, `PostMigrationChecksMixin._ensure_vms_migrated()` skips every inherited `test_check_*` method.
 
 ## Raise Specific Exceptions
 

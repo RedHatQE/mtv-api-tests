@@ -471,7 +471,7 @@ A migration can succeed and the test can still fail later. The post-migration va
 
 So “migration failed” and “test failed” are not always the same thing.
 
-> **Tip:** If the test only fails in `test_check_vms`, the migration itself may already be complete. At that point, spend less time in the initial `Plan` conditions and more time
+> **Tip:** If a test only fails in `test_check_*` methods, the migration itself may already be complete. At that point, spend less time in the initial `Plan` conditions and more time
 > on the migrated VM, its PVCs, its launcher/VMI state, and guest-level checks.
 
 ## Copy-Offload-Specific Checks
@@ -558,9 +558,9 @@ Why this matters:
 - A `PostHook` failure can still leave a migrated VM behind, and that VM is worth inspecting.
 - The real question is often not “did it fail?” but “did it fail at the expected step?”
 
-> **Tip:** In class-based incremental tests, focus on the first real failure. Later tests in the same class may be marked `xfail` because
-> the earlier step already failed. `conftest.py` implements this by recording the first failed `incremental`-marked test and xfail-ing every
-> later test in the same class.
+> **Tip:** In class-based incremental tests, focus on the first real failure. When a setup or migration step fails, later tests in the same class are marked `xfail` because
+> `conftest.py` records the first failed non-`test_check_*` `incremental` step and xfails every later test in the class. Failing `test_check_*` checks are independent
+> (`_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)`) and do not xfail sibling checks.
 
 ## Best Places To Inspect When Migrations Fail
 

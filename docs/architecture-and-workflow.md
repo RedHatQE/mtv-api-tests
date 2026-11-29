@@ -80,8 +80,9 @@ table, which also includes `copyoffload`, `xfs_compatibility`, `migrate_shared_d
 
 ## The Standard Test Shape
 
-Most migration tests follow the same five-step pattern: create storage map, create network map, create plan, execute migration,
-validate VMs. Condensed from `tests/cold/test_mtv_cold_migration.py:19-147`:
+Most migration tests follow the same flow: four setup and migration methods on the class, followed by granular `test_check_*`
+validation methods inherited from `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`). Condensed from
+`tests/cold/test_mtv_cold_migration.py`:
 
 ```python
 @pytest.mark.tier0
@@ -93,7 +94,7 @@ validate VMs. Condensed from `tests/cold/test_mtv_cold_migration.py:19-147`:
     ids=["rhel8"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestSanityColdMtvMigration:
+class TestSanityColdMtvMigration(PostMigrationChecksMixin):
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
@@ -122,10 +123,6 @@ class TestSanityColdMtvMigration:
     def test_migrate_vms(self, ocp_admin_client: DynamicClient, target_namespace: str, ...) -> None:
         """Execute migration."""
         execute_migration(...)
-
-    def test_check_vms(self, prepared_plan: dict[str, Any], vm_ssh_connections: SSHConnectionManager) -> None:
-        """Validate migrated VMs."""
-        check_vms(...)
 ```
 
 Every parameter above is a pytest fixture, so the annotations document what each step consumes. The suite's own test methods are currently written
@@ -136,8 +133,16 @@ before `create_plan_resource()`, and `test_migrate_vms` requests only the fixtur
 already stored on the class.
 
 This class-based layout is intentional. Earlier methods create resources that later methods depend on, and
-`@pytest.mark.incremental` prevents the test from pretending the later stages are meaningful after an earlier failure:
+`@pytest.mark.incremental` prevents the test from pretending later stages are meaningful after an earlier failure:
 `pytest_runtest_makereport` records the failure and `pytest_runtest_setup` turns it into an `xfail` for the rest of the class.
+Post-migration check methods are excluded from setting `_previousfailed` via `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)`
+in `conftest.py`: a failure in `test_create_*` or `test_migrate_*` still xfails every `test_check_*` method, while a failure in
+one `test_check_*` check lets sibling checks continue and report independently.
+
+Because pytest collects inherited mixin methods before subclass methods, `pytest_collection_modifyitems` in `conftest.py` runs
+two collection-time passes: `_deselect_inapplicable_post_migration_checks()` removes shared `test_check_*` methods that do not
+apply to the plan or source provider, and `_order_post_migration_checks()` reorders each class into non-check steps, then
+`test_check_xcopy*`, then shared mixin checks in canonical order, then remaining subclass `test_check_*` methods.
 
 ### Extended Step Patterns
 
@@ -148,21 +153,21 @@ method; the variants actually present in `tests/` are:
   exercised during provider or Plan creation and Plan readiness proves it works. No migration is executed. Used by
   `tests/cold/test_ca_crt_migration.py` and `tests/cold/test_insecure_skip_verify_migration.py`.
 - **6-step plan-archive PVC cleanup**: `test_migrate_vms` expects `MigrationPlanExecError`, then `test_archive_and_delete_plan`
-  and `test_verify_pvc_cleanup`. There is no `test_check_vms`. Lives in `tests/plan_lifecycle/`.
-- **6-step LUKS**: `test_verify_luks_encryption` before `test_check_vms`. Lives in `tests/luks/`.
-- **6-step XFS**: `test_verify_xfs_version` before `test_check_vms`. Lives in `tests/cold/test_cold_migration_xfs.py` and
+  and `test_verify_pvc_cleanup`. Does not inherit `PostMigrationChecksMixin`. Lives in `tests/plan_lifecycle/`.
+- **6-step LUKS**: `test_verify_luks_encryption` before inherited `test_check_*` checks. Lives in `tests/luks/`.
+- **6-step XFS**: `test_verify_xfs_version` before inherited `test_check_*` checks. Lives in `tests/cold/test_cold_migration_xfs.py` and
   `tests/warm/test_warm_migration_xfs.py`.
-- **6-step shared disk (Linux)**: `test_verify_shared_disk_data` before `test_check_vms`.
-- **7-step shared disk (Windows)**: `test_label_shared_disk` first, then `test_verify_shared_disk_data` before `test_check_vms`.
-- **6-step copy-offload**: `test_check_xcopy_used` before `test_check_vms`. Snapshot subclasses add
-  `test_create_snapshots_and_data_marker` first and `test_check_data_integrity` last.
+- **6-step shared disk (Linux)**: `test_verify_shared_disk_data` before inherited `test_check_*` checks.
+- **7-step shared disk (Windows)**: `test_label_shared_disk` first, then `test_verify_shared_disk_data` before inherited `test_check_*` checks.
+- **6-step copy-offload**: `test_check_xcopy_used` before shared `test_check_*` checks. Snapshot subclasses add
+  `test_create_snapshots_and_data_marker` first and `test_check_data_integrity` after shared checks.
 - **7/8-step copy-offload throttling**: `test_verify_populator_throttling` and `test_verify_vm_inflight_throttling` after
   `test_migrate_vms`.
 - **7-step copy-offload dedicated host**: `test_verify_dedicated_migration_host` after `test_migrate_vms`.
 - **Deep Inspection, standalone**: `test_create_conversion`, `test_wait_for_completion`, `test_verify_di_results`. The cancel path
   adds `test_cancel_conversion`, `test_verify_cancel_cleanup`, `test_verify_snapshot_cleanup`, and a rerun.
 - **Deep Inspection, plan-driven warm**: `test_migrate_vms_fails` then `test_verify_di_concerns`.
-- **Upgrade**: `test_upgrade_mtv`, `test_verify_post_upgrade`, then migrate and check. Maps and Plan come from
+- **Upgrade**: `test_upgrade_mtv`, `test_verify_post_upgrade`, then migrate and inherited `test_check_*` checks. Maps and Plan come from
   `tests/upgrade/conftest.py` fixtures rather than test methods.
 
 ## 1. Session Bootstrap And Provider Setup
@@ -569,24 +574,32 @@ Throttling tests pair that with `execute_migration_monitoring_populator_inflight
 
 ## 6. Post-Migration Validation
 
-`utilities/post_migration.py:check_vms()` is the main validator. It re-reads the source VM and the destination VM through the
-provider abstraction layer, runs a wide set of checks, collects all failures per VM, and only then fails the test.
+Post-migration validation runs as individual `test_check_*` test methods provided by `PostMigrationChecksMixin`
+(`utilities/post_migration_checks.py`) and backed by 25 focused `verify_*` helpers in `utilities/post_migration.py`.
 
-Validation depends on the plan and provider, and includes:
+The first `test_check_*` method on a class calls `collect_migrated_vm_records()` through `_get_migrated_vm_records()`, fetching
+each source and destination VM once into an immutable `MigratedVmRecord` and storing the list in the class-scoped
+`migrated_vm_records_cache` fixture in `conftest.py`, keyed by
+`(plan["_vm_target_namespace"], tuple(resolve_destination_vm_name(vm) for vm in plan["virtual_machines"]))` and cleared
+automatically on class teardown. Every subsequent `test_check_*` method reuses those cached records instead of re-querying the
+providers. Because `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` exempts `test_check_*` failures from setting
+`_previousfailed`, every check reports its own pass or fail result in pytest and JUnit output rather than stopping at the first
+mismatch.
 
-- Power state, CPU, CPU features, VBS status, and memory checks.
-- Network verification against the created `NetworkMap`, plus NIC name preservation for static-IP scenarios.
-- Storage verification against the created `StorageMap`.
-- PVC naming checks when `pvc_name_template` is set.
-- VMware snapshot and serial preservation checks.
-- Guest agent verification.
-- SSH connectivity to the migrated guest through `python-rrmngmnt`.
-- Static IP preservation for VMs migrated from vSphere or Hyper-V with guest tools running.
+Checks scoped to a specific provider or guest OS carry that prefix in their name (`test_check_vsphere_*`, `test_check_rhv_*`,
+`test_check_windows_*`, `test_check_linux_*`). `pytest_collection_modifyitems` deselects checks that do not apply to the active
+plan or source provider before execution begins. Validation covers:
+
+- Provider SSL configuration (`verify_provider_ssl_configuration()`, vSphere/RHV/OpenStack).
+- Power state, CPU, CPU features, Windows VBS status, memory, and cluster instanceType (`verify_vms_instance_type()` on `TestConvertorSettingsMigration`).
+- Network verification against the created `NetworkMap`, Multus `networkName` form, disconnected-NIC state, and NIC name preservation for static-IP scenarios.
+- Storage verification against the created `StorageMap`, disk serial preservation, and PVC naming checks when `pvc_name_template` is set.
+- vSphere snapshot preservation, SMBIOS serial preservation, boot configuration, and warm Deep Inspection results (when the test class opts in with `check_warm_deep_inspection = True` alongside `plan.get("warm_migration")`).
+- RHV false-VM-power-off checks (`test_check_rhv_false_vm_power_off`).
+- Guest agent verification and SSH connectivity to powered-on migrated guests through `python-rrmngmnt`.
+- Static IP preservation for VMs migrated from vSphere or Hyper-V with guest tools running, plus per-network guest IP mode checks (`verify_linux_none_ip_mode()`, `verify_linux_dhcp_ip_mode()`, `verify_windows_dhcp_ip_mode()` in `utilities/guest_ip_mode.py`).
 - Target node placement, labels, and affinity when the plan asks for them.
-- LUKS encryption verification (`verify_luks_encryption()`) for encrypted guests.
-- XFS v4 compatibility (`check_vm_command_output()` driven by the plan's `xfs_check` config).
-- Shared-disk data verification for Linux and Windows guests.
-- Copy-offload data integrity checks.
+- Feature-specific steps such as LUKS encryption (`verify_luks_encryption()`), XFS v4 compatibility (`check_vm_command_output()`), shared-disk data verification, and copy-offload data integrity checks.
 
 This is why `prepared_plan["source_vms_data"]` matters: it preserves source-side facts that are needed later for snapshot,
 PVC-name, and static-IP comparisons.
@@ -600,9 +613,10 @@ Forklift precopy interval is patched, and the `Migration` is created with a cuto
 
 **Hooks** are created during `prepared_plan` by `utilities/hooks.py:create_hook_if_configured()`. A plan can define `pre_hook` or
 `post_hook` with either a predefined success or failure playbook or a custom base64-encoded Ansible playbook.
-`tests/hooks/test_post_hook_retain_failed_vm.py` shows the intended behavior: a pre-hook failure can stop VM validation because the
-migration never really happened, while a post-hook failure can still leave migrated VMs behind and therefore still runs
-`check_vms()`.
+`tests/hooks/test_post_hook_retain_failed_vm.py` shows the intended behavior: `test_migrate_vms` sets
+`self.__class__.should_check_vms` from `validate_hook_failure_and_check_vms()`. A pre-hook failure leaves `should_check_vms`
+false so `PostMigrationChecksMixin._ensure_vms_migrated()` skips every `test_check_*` check, while a post-hook failure leaves
+migrated VMs behind with `should_check_vms = True` so post-migration checks still run.
 
 **AAP hooks** are the external variant. `tests/hooks/conftest.py` deploys AWX via Helm, creates an OAuth2 API token and job
 templates, points MTV at AWX, and the test then uses the resulting AAP `Hook` CRs.

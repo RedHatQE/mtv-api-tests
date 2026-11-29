@@ -9,7 +9,8 @@ from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import config as py_config
 
 from utilities.guest_ip_mode import (
-    verify_network_ip_modes,
+    verify_linux_dhcp_ip_mode,
+    verify_linux_none_ip_mode,
     verify_network_map_network_ip_mode,
     verify_preserve_mode_dns_data,
 )
@@ -19,7 +20,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids, resolve_network_map_overrides
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
     ids=["network-ip-mode-rhel9"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestColdNetworkIpModeLinuxMigration:
+class TestColdNetworkIpModeLinuxMigration(PostMigrationChecksMixin):
     """Cold-migrate a multi-NIC Linux VM with per-network guest IP configuration.
 
     Purpose/Regression:
@@ -277,41 +278,48 @@ class TestColdNetworkIpModeLinuxMigration:
             target_namespace=target_namespace,
         )
 
-    def test_check_vms(
+    def test_check_linux_none_ip_mode(
         self,
         prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
         source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
         vm_ssh_connections: SSHConnectionManager,
     ) -> None:
-        """Validate migrated VMs and per-network guest IP mode outcomes.
+        """Verify ``none`` guest IP mode outcomes on migrated Linux VMs.
 
         Args:
-            prepared_plan: The prepared migration plan
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Source provider configuration data
-            source_vms_namespace: Namespace of source VMs
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connections to migrated VMs
+            prepared_plan: The prepared migration plan.
+            destination_provider: Destination provider instance.
+            source_provider_data: Source provider configuration data.
+            vm_ssh_connections: SSH connections to migrated VMs.
         """
-        check_vms(
+        verify_linux_none_ip_mode(
             plan=prepared_plan,
-            source_provider=source_provider,
+            network_map_resource=self.network_map,
             destination_provider=destination_provider,
-            network_map_resource=self.__class__.network_map,
-            storage_map_resource=self.__class__.storage_map,
             source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
             vm_ssh_connections=vm_ssh_connections,
         )
-        verify_network_ip_modes(
+
+    @pytest.mark.jira("MTV-7040", run=False)
+    def test_check_linux_dhcp_ip_mode(
+        self,
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+        source_provider_data: dict[str, Any],
+        vm_ssh_connections: SSHConnectionManager,
+    ) -> None:
+        """Verify ``dhcp`` guest IP mode outcomes on migrated Linux VMs.
+
+        Args:
+            prepared_plan: The prepared migration plan.
+            destination_provider: Destination provider instance.
+            source_provider_data: Source provider configuration data.
+            vm_ssh_connections: SSH connections to migrated VMs.
+        """
+        verify_linux_dhcp_ip_mode(
             plan=prepared_plan,
-            network_map_resource=self.__class__.network_map,
+            network_map_resource=self.network_map,
             destination_provider=destination_provider,
             source_provider_data=source_provider_data,
             vm_ssh_connections=vm_ssh_connections,

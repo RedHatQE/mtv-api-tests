@@ -28,7 +28,7 @@ Then enable the plugin per run:
 uv run pytest -m warm --jira --tc=source_provider:ovirt-4.4.9 --tc=storage_class:my-block-storageclass
 ```
 
-At the moment no test class in `tests/` carries a `pytest.mark.jira` marker, so `--jira` changes nothing until a test adds one.
+Currently `TestColdNetworkIpModeLinuxMigration.test_check_linux_dhcp_ip_mode` in `tests/cold/test_cold_network_ip_mode_migration_linux.py` carries `@pytest.mark.jira("MTV-7040", run=False)`. When you pass `--jira`, pytest queries Jira for MTV-7040 and skips that check while the issue is open. Without `--jira`, the marker is inert and the check runs normally.
 
 > **Tip:** Keep `jira.cfg` local, or generate it at job runtime from your CI secret store. The repo already ignores `jira.cfg`, so there is no reason to commit a token.
 

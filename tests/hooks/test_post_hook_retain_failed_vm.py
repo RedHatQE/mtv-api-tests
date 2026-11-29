@@ -14,14 +14,13 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
     from libs.ocp_provider import OCPProvider
     from libs.forklift_inventory import ForkliftInventory
-    from utilities.ssh_utils import SSHConnectionManager
 
     from libs.base_provider import BaseProvider
 
@@ -39,7 +38,7 @@ if TYPE_CHECKING:
     ids=["post-hook-retain-failed-vm"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestPostHookRetainFailedVm:
+class TestPostHookRetainFailedVm(PostMigrationChecksMixin):
     """A migration that fails at PostHook must retain the already-created destination VM.
 
     Purpose/Regression:
@@ -85,9 +84,9 @@ class TestPostHookRetainFailedVm:
         the retained VM's name and state in the target namespace.
     """
 
-    storage_map: StorageMap | None = None
-    network_map: NetworkMap | None = None
-    plan_resource: Plan | None = None
+    storage_map: StorageMap
+    network_map: NetworkMap
+    plan_resource: Plan
     should_check_vms: bool = False
 
     def test_create_storagemap(
@@ -263,48 +262,3 @@ class TestPostHookRetainFailedVm:
                 target_namespace=target_namespace,
             )
             self.__class__.should_check_vms = True
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager | None",
-    ) -> None:
-        """Validate migrated VMs - PostHook fails after migration, so VMs should exist.
-
-        Args:
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (OCPProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (str): Target namespace for migration.
-            source_vms_namespace (str): Namespace of source VMs.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connections to migrated VMs.
-
-        Returns:
-            None
-
-        Raises:
-            pytest.Failed: If VM validation checks fail.
-        """
-        # Runtime skip needed - decision based on previous test's migration execution result
-        if not self.__class__.should_check_vms:
-            pytest.skip("Skipping VM checks - hook failed before VM migration")
-
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )

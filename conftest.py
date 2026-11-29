@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Generator
 from copy import deepcopy
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 from shutil import rmtree
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,8 @@ from kubernetes.dynamic.exceptions import ForbiddenError, NotFoundError
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
+
+    from utilities.post_migration import MigratedVmRecord
 from ocp_resources.forklift_controller import ForkliftController
 from ocp_resources.namespace import Namespace
 from ocp_resources.network_attachment_definition import NetworkAttachmentDefinition
@@ -149,6 +152,88 @@ BASIC_LOGGER = logging.getLogger("basic")
 _STANDALONE_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
 _CLASS_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
 
+# Post-migration check methods share the "test_check_" prefix and verify independent
+# attributes of already-migrated VMs: a failure in one check must not xfail sibling checks,
+# while failures in setup/migration steps (test_create_*, test_migrate_*, etc.) still xfail
+# every subsequent method in the incremental class.
+_INCREMENTAL_INDEPENDENT_PREFIXES: tuple[str, ...] = ("test_check_",)
+
+# Shared PostMigrationChecksMixin method names in their canonical post-migration execution order.
+_POST_MIGRATION_CHECK_METHOD_NAMES: tuple[str, ...] = (
+    "test_check_provider_ssl",
+    "test_check_power_state",
+    "test_check_multus_network_name_form",
+    "test_check_guest_agent",
+    "test_check_ssh_connectivity",
+    "test_check_static_ip_preservation",
+    "test_check_vsphere_nic_name_preservation",
+    "test_check_node_placement",
+    "test_check_labels",
+    "test_check_affinity",
+    "test_check_cpu_features",
+    "test_check_windows_vbs_status",
+    "test_check_cpu",
+    "test_check_memory",
+    "test_check_network",
+    "test_check_storage",
+    "test_check_pvc_names",
+    "test_check_vsphere_snapshots",
+    "test_check_vsphere_serial_preservation",
+    "test_check_vsphere_disk_serials",
+    "test_check_vsphere_boot_configuration",
+    "test_check_vsphere_disconnected_nic_state",
+    "test_check_rhv_false_vm_power_off",
+    "test_check_vsphere_warm_deep_inspection",
+)
+_POST_MIGRATION_CHECK_METHOD_ORDER: dict[str, int] = {
+    name: idx for idx, name in enumerate(_POST_MIGRATION_CHECK_METHOD_NAMES)
+}
+
+# Plan-option checks deselected when an item has no single class_plan_config (dual-plan
+# copy-offload classes use prepared_plan_1/prepared_plan_2 for cold vSphere plans with
+# guest_agent and none of these optional plan features).
+_PLAN_OPTION_ONLY_CHECKS: frozenset[str] = frozenset({
+    "test_check_node_placement",
+    "test_check_labels",
+    "test_check_affinity",
+    "test_check_pvc_names",
+    "test_check_cpu_features",
+    "test_check_windows_vbs_status",
+    "test_check_static_ip_preservation",
+    "test_check_vsphere_nic_name_preservation",
+    "test_check_vsphere_disconnected_nic_state",
+    "test_check_vsphere_warm_deep_inspection",
+})
+
+# Provider-capability sets governing collection-time deselection of shared post-migration checks.
+_SSL_CHECK_PROVIDERS: frozenset[str] = frozenset({
+    Provider.ProviderType.VSPHERE,
+    Provider.ProviderType.RHV,
+    Provider.ProviderType.OPENSTACK,
+})
+_MULTUS_NAME_FORM_EXCLUDED_PROVIDERS: frozenset[str] = frozenset({
+    Provider.ProviderType.OPENSTACK,
+    Provider.ProviderType.OPENSHIFT,
+})
+_OVA_EXCLUDED_SOURCE_COMPARISON_CHECKS: frozenset[str] = frozenset({
+    "test_check_cpu",
+    "test_check_memory",
+    "test_check_storage",
+    "test_check_pvc_names",
+})
+_NETWORK_CHECK_EXCLUDED_PROVIDERS: frozenset[str] = frozenset({
+    Provider.ProviderType.OVA,
+    Provider.ProviderType.OPENSHIFT,
+})
+_NESTED_VIRT_CHECKS: frozenset[str] = frozenset({
+    "test_check_cpu_features",
+    "test_check_windows_vbs_status",
+})
+_STATIC_IP_CHECK_PROVIDERS: frozenset[str] = frozenset({
+    Provider.ProviderType.VSPHERE,
+    Provider.ProviderType.HYPERV,
+})
+
 # Pytest start
 
 
@@ -214,7 +299,12 @@ def pytest_runtest_makereport(item, call):
     setattr(item, "rep_" + rep.when, rep)
 
     # Incremental test support - track failures for class-based tests
-    if "incremental" in item.keywords and rep.when == "call" and rep.failed:
+    if (
+        "incremental" in item.keywords
+        and rep.when == "call"
+        and rep.failed
+        and not _item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
+    ):
         item.parent._previousfailed = item
 
 
@@ -600,6 +690,187 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         os.kill(os.getpid(), signum)
 
 
+def _item_originalname(item: pytest.Item) -> str:
+    """Return a collected item's unparametrized method or function name.
+
+    Args:
+        item (pytest.Item): Collected pytest test item.
+
+    Returns:
+        str: ``item.originalname`` for Python function items, or ``item.name`` otherwise.
+    """
+    return item.originalname if isinstance(item, pytest.Function) else item.name
+
+
+def _order_post_migration_checks(items: list[pytest.Item]) -> None:
+    """Order post-migration check methods after setup and migration steps within each class.
+
+    Pytest collects inherited base-class (``PostMigrationChecksMixin``) methods in reverse-MRO
+    order before subclass methods. This helper reorders consecutive items per ``item.parent``
+    while preserving class order across the test suite:
+
+    1. Non-``test_check_*`` methods in definition order (setup, migration, verify steps).
+    2. Subclass ``test_check_xcopy*`` methods in definition order.
+    3. Shared mixin ``test_check_*`` methods in ``_POST_MIGRATION_CHECK_METHOD_NAMES`` order.
+    4. Remaining subclass ``test_check_*`` methods in definition order.
+
+    Args:
+        items (list[pytest.Item]): Collected pytest items modified in place.
+    """
+    reordered: list[pytest.Item] = []
+    for _, group in groupby(items, key=lambda item: item.parent):
+        non_checks: list[pytest.Item] = []
+        xcopy_checks: list[pytest.Item] = []
+        mixin_checks: list[pytest.Item] = []
+        subclass_checks: list[pytest.Item] = []
+
+        for item in group:
+            name = _item_originalname(item=item)
+            if not name.startswith("test_check_"):
+                non_checks.append(item)
+            elif name.startswith("test_check_xcopy"):
+                xcopy_checks.append(item)
+            elif name in _POST_MIGRATION_CHECK_METHOD_ORDER:
+                mixin_checks.append(item)
+            else:
+                subclass_checks.append(item)
+
+        mixin_checks.sort(key=lambda item: _POST_MIGRATION_CHECK_METHOD_ORDER[_item_originalname(item=item)])
+        reordered.extend(non_checks)
+        reordered.extend(xcopy_checks)
+        reordered.extend(mixin_checks)
+        reordered.extend(subclass_checks)
+
+    items[:] = reordered
+
+
+def _is_check_applicable_for_plan(
+    check_name: str,
+    plan: dict[str, Any] | None,
+    item_cls: type[Any] | None = None,
+) -> bool:
+    """Return whether a shared post-migration check applies to the resolved plan configuration.
+
+    Args:
+        check_name (str): Unparametrized ``test_check_*`` method name from ``PostMigrationChecksMixin``.
+        plan (dict[str, Any] | None): Plan configuration resolved from ``tests_params``, or ``None``
+            for dual-plan classes without a single ``class_plan_config``; values are ``Any`` because
+            ``tests_params`` entries are heterogeneous user-defined configs.
+        item_cls (type[Any] | None): Test class owning the collected item, or ``None`` for module-level items.
+
+    Returns:
+        bool: ``True`` if the check should remain collected for this plan, ``False`` to deselect it.
+    """
+    if plan is None:
+        return check_name not in _PLAN_OPTION_ONLY_CHECKS
+
+    vms: list[dict[str, Any]] = plan.get("virtual_machines") or []
+
+    if check_name == "test_check_node_placement":
+        return bool(plan.get("target_node_selector"))
+    if check_name == "test_check_labels":
+        return bool(plan.get("target_labels"))
+    if check_name == "test_check_affinity":
+        return bool(plan.get("target_affinity"))
+    if check_name == "test_check_pvc_names":
+        return bool(plan.get("pvc_name_template"))
+    if check_name == "test_check_cpu_features":
+        return plan.get("enable_nested_virtualization") is False
+    if check_name == "test_check_windows_vbs_status":
+        return plan.get("enable_nested_virtualization") is False and any(
+            vm.get("win_os") or "win" in str(vm.get("name", "")).lower() for vm in vms
+        )
+    if check_name in ("test_check_static_ip_preservation", "test_check_vsphere_nic_name_preservation"):
+        return bool(plan.get("preserve_static_ips"))
+    if check_name == "test_check_vsphere_disconnected_nic_state":
+        return any(vm.get("add_nic") and vm.get("add_nic_start_connected") is False for vm in vms)
+    if check_name == "test_check_vsphere_warm_deep_inspection":
+        return bool(plan.get("warm_migration")) and bool(getattr(item_cls, "check_warm_deep_inspection", False))
+    if check_name == "test_check_guest_agent":
+        return any(vm.get("guest_agent") for vm in vms)
+    if check_name in ("test_check_cpu", "test_check_memory"):
+        return not (vms and all(vm.get("instance_type") for vm in vms))
+
+    return True
+
+
+def _is_check_applicable_for_provider(check_name: str, provider_type: str | None) -> bool:
+    """Return whether a shared post-migration check applies to the source provider type.
+
+    Args:
+        check_name (str): Unparametrized ``test_check_*`` method name from ``PostMigrationChecksMixin``.
+        provider_type (str | None): Effective source provider type, or ``None`` when unresolved.
+
+    Returns:
+        bool: ``True`` if the check applies to the provider (or provider is unknown), ``False`` to deselect it.
+    """
+    if provider_type is None:
+        return True
+
+    if check_name == "test_check_provider_ssl":
+        return provider_type in _SSL_CHECK_PROVIDERS
+    if check_name == "test_check_multus_network_name_form":
+        return provider_type not in _MULTUS_NAME_FORM_EXCLUDED_PROVIDERS
+    if check_name in _OVA_EXCLUDED_SOURCE_COMPARISON_CHECKS:
+        return provider_type != Provider.ProviderType.OVA
+    if check_name == "test_check_network":
+        return provider_type not in _NETWORK_CHECK_EXCLUDED_PROVIDERS
+    if check_name in _NESTED_VIRT_CHECKS:
+        return provider_type != Provider.ProviderType.OPENSHIFT
+    if check_name == "test_check_static_ip_preservation":
+        return provider_type in _STATIC_IP_CHECK_PROVIDERS
+    if check_name.startswith("test_check_vsphere_"):
+        return provider_type == Provider.ProviderType.VSPHERE
+    if check_name.startswith("test_check_rhv_"):
+        return provider_type == Provider.ProviderType.RHV
+
+    return True
+
+
+def _deselect_inapplicable_post_migration_checks(
+    config: pytest.Config,
+    items: list[pytest.Item],
+    source_provider_type: str | None,
+) -> None:
+    """Deselect shared ``PostMigrationChecksMixin`` check items inapplicable to plan or provider.
+
+    Runs in both normal and dry-run modes so ``--collect-only`` and ``--setup-plan`` stay clean
+    and never request fixtures for checks that cannot apply. When ``source_provider_type`` is
+    unresolved (dry-run), classes marked ``@pytest.mark.ova`` still apply OVA provider gating so
+    source-comparison, network, SSL, and vSphere/RHV checks are deselected cleanly.
+
+    Args:
+        config (pytest.Config): Pytest configuration object used to emit ``pytest_deselected``.
+        items (list[pytest.Item]): Collected pytest items filtered in place.
+        source_provider_type (str | None): Configured source provider type, or ``None`` in dry-run.
+    """
+    kept: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+
+    for item in items:
+        check_name = _item_originalname(item=item)
+        if check_name not in _POST_MIGRATION_CHECK_METHOD_ORDER:
+            kept.append(item)
+            continue
+
+        plan = resolve_item_plan_config(item=item)
+        effective_provider_type = (
+            source_provider_type
+            if source_provider_type is not None
+            else (Provider.ProviderType.OVA if "ova" in item.keywords else None)
+        )
+        if _is_check_applicable_for_plan(
+            check_name=check_name, plan=plan, item_cls=getattr(item, "cls", None)
+        ) and _is_check_applicable_for_provider(check_name=check_name, provider_type=effective_provider_type):
+            kept.append(item)
+        else:
+            deselected.append(item)
+
+    if deselected:
+        items[:] = kept
+        config.hook.pytest_deselected(items=deselected)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(session, config, items):
     # -------------------------------------------------------------------
@@ -625,6 +896,7 @@ def pytest_collection_modifyitems(session, config, items):
     #        class TestMyFeature: ...
     # -------------------------------------------------------------------
 
+    source_provider_type: str | None = None
     if not is_dry_run(config):
         providers_json_path = config.getoption("providers_json", default=None)
         providers = load_source_providers(providers_json_path=providers_json_path)
@@ -683,6 +955,13 @@ def pytest_collection_modifyitems(session, config, items):
                 for item in items:
                     if "ipv6" in item.keywords:
                         item.add_marker(ipv6_skip)
+
+    _deselect_inapplicable_post_migration_checks(
+        config=config,
+        items=items,
+        source_provider_type=source_provider_type,
+    )
+    _order_post_migration_checks(items=items)
 
     # In pool mode the provider is unresolved at collection time; the pool type labels the items.
     provider_label = py_config.get("source_provider") or py_config.get("source_provider_type")
@@ -2316,6 +2595,21 @@ def target_vm_labels(prepared_plan: dict[str, Any], fixture_store: dict[str, Any
 
     LOGGER.info(f"Generated VM labels: {vm_labels}")
     return {"vm_labels": vm_labels}
+
+
+@pytest.fixture(scope="class")
+def migrated_vm_records_cache() -> Generator[dict[tuple[str, tuple[str, ...]], list[MigratedVmRecord]], None, None]:
+    """Per-class-parametrization cache for collected migrated VM records.
+
+    Yields a fresh dict per class parametrization so parametrizations never collide
+    and cached provider VM dicts are released automatically on class teardown.
+
+    Yields:
+        dict[tuple[str, tuple[str, ...]], list[MigratedVmRecord]]: Empty per-class cache dict.
+    """
+    cache: dict[tuple[str, tuple[str, ...]], list[MigratedVmRecord]] = {}
+    yield cache
+    cache.clear()
 
 
 @pytest.fixture(scope="class")

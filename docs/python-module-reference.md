@@ -16,8 +16,9 @@ Most test authors never import these modules directly. They consume them through
 | `utilities/utils.py` | cluster client, provider loading, provider CRs, config coercion | `get_cluster_client()`, `load_source_providers()`, `create_source_provider()`, `get_value_from_py_config()` |
 | `utilities/resources.py` | tracked creation of every OpenShift/MTV resource | `create_and_store_resource()`, `unregister_teardown_resource()`, `get_or_create_namespace()` |
 | `utilities/mtv_migration.py` | storage maps, network maps, plans, migrations | `get_storage_migration_map()`, `get_network_migration_map()`, `create_plan_resource()`, `execute_migration()`, `wait_for_migration_complate()` |
-| `utilities/post_migration.py` | end-to-end and focused VM validation | `check_vms()` plus the `check_*` / `verify_*` helpers |
-| `utilities/guest_ip_mode.py` | per-network guest IP mode verification on migrated VMs: `dhcp` (Windows and Linux) and `none` (Linux only); NetworkMap and DNS-data checks for overrides. `preserve` is verified by `check_static_ip_preservation()` | `verify_network_ip_modes()`, `verify_network_map_network_ip_mode()`, `verify_preserve_mode_dns_data()` |
+| `utilities/post_migration.py` | migrated VM record collection and focused `verify_*` / `check_*` validators | `MigratedVmRecord`, `collect_migrated_vm_records()`, 25 `verify_*` helpers plus per-VM `check_*` functions |
+| `utilities/post_migration_checks.py` | reusable post-migration test mixin with cached VM record lookup | `PostMigrationChecksMixin` (24 shared `test_check_*` methods) |
+| `utilities/guest_ip_mode.py` | per-network guest IP mode verification on migrated VMs: `dhcp` (Windows and Linux) and `none` (Linux only); NetworkMap and DNS-data checks for overrides. `preserve` is verified by `check_static_ip_preservation()` | `verify_linux_none_ip_mode()`, `verify_linux_dhcp_ip_mode()`, `verify_windows_dhcp_ip_mode()`, `verify_network_map_network_ip_mode()`, `verify_preserve_mode_dns_data()` |
 | `utilities/copyoffload_migration.py` | copy-offload orchestration and XCOPY verification | `execute_copyoffload_migration()`, `verify_xcopy_used()`, `verify_populator_throttling()`, `verify_dedicated_migration_host()` |
 | `utilities/deep_inspection.py` | Deep Inspection `Conversion` CR lifecycle | `create_conversion_resource()`, `wait_for_conversion_complete()`, `verify_di_results()` |
 | `utilities/shared_disk.py` | shared-disk verification on migrated VMs | `verify_shared_disk_data()`, `label_shared_disk_on_source_windows()`, `verify_shared_disk_data_windows()` |
@@ -210,17 +211,20 @@ cluster password out of every artifact.
 
 ### `utilities/post_migration.py`
 
-Validation of migrated VMs (2083 lines). `check_vms()` is the entry point used by `test_check_vms`; everything else is a focused check it composes. `verify_excluded_disks()` orchestrates the disk-exclusion verification (per-VM kept-disk loop plus the namespace PVC-count assertion) and delegates per-VM disk-identity verification to the vSphere provider module `libs.providers.vmware.verify_kept_disks_attached`, since exclude_disks uses vSphere bus addresses.
+Validation of migrated VMs (3204 lines). `collect_migrated_vm_records()` queries the source and destination providers once per VM in a plan and returns immutable `MigratedVmRecord` entries (`vm_config`, `source_vm`, `destination_vm`, `source_vm_data`, `destination_vm_name`). Twenty-five focused `verify_*` functions consume those records (or plan/provider context) so each validation runs as an independent pytest check instead of one monolithic call.
 
-| Area | Functions |
-| --- | --- |
-| Connectivity | `get_ssh_credentials_from_provider_config()`, `check_ssh_connectivity()`, `check_vm_command_output()` |
-| Compute | `check_cpu()`, `check_cpu_features()`, `check_memory()`, `check_vbs_status()` |
-| Boot/BIOS | `check_boot_configuration()`, `check_serial_preservation()` |
-| State | `check_vms_power_state()`, `check_false_vm_power_off()`, `check_guest_agent()`, `check_snapshots()`, `check_disconnected_nic_state()` |
-| Network | `check_network()`, `get_nic_by_mac()`, `get_all_destinations()`, `check_nic_name_preservation()`, `check_static_ip_preservation()` |
-| Storage | `check_storage()`, `check_pvc_names()`, `verify_data_integrity()`, `verify_luks_encryption()`, `verify_rdm_disk_bus_types()` |
-| Placement | `check_vm_node_placement()`, `check_vm_labels()`, `check_vm_affinity()`, `check_ssl_configuration()` |
+| Area | Plan-level `verify_*` functions | Underlying per-VM / feature helpers |
+| --- | --- | --- |
+| Provider SSL | `verify_provider_ssl_configuration()` | `check_ssl_configuration()` |
+| State and guest | `verify_vms_power_state()`, `verify_vms_guest_agent()`, `verify_rhv_false_vm_power_off()` | `check_vms_power_state()`, `check_guest_agent()`, `check_false_vm_power_off()` |
+| Connectivity | `verify_vms_ssh_connectivity()` | `get_ssh_credentials_from_provider_config()`, `check_ssh_connectivity()`, `get_vm_command_output()`, `check_vm_command_output()` |
+| Compute and VBS | `verify_vms_cpu()`, `verify_vms_memory()`, `verify_vms_cpu_features()`, `verify_windows_vbs_status()`, `verify_vms_instance_type()` | `check_cpu()`, `check_memory()`, `check_cpu_features()`, `check_vbs_status()`, `check_vm_instance_type()` |
+| Network and IP | `verify_vms_network()`, `verify_vms_multus_network_name_form()`, `verify_vms_static_ip_preservation()`, `verify_vsphere_nic_name_preservation()`, `verify_vsphere_disconnected_nic_state()` | `check_network()`, `check_network_names()`, `is_multus_network_name_always_qualified()`, `check_vm_multus_network_name_form()`, `get_nic_by_mac()`, `get_all_destinations()`, `map_item_matches_source_network()`, `load_current_interfaces()`, `check_static_ip_preservation()`, `check_nic_name_preservation()`, `check_disconnected_nic_state()` |
+| Storage and PVC | `verify_vms_storage()`, `verify_vms_pvc_names()`, `verify_vsphere_disk_serials()` | `check_storage()`, `check_pvc_names()`, `verify_excluded_disks()`, `verify_data_integrity()`, `verify_luks_encryption()`, `verify_rdm_disk_bus_types()`, `verify_scsi_reservation()` |
+| Placement | `verify_vms_node_placement()`, `verify_vms_labels()`, `verify_vms_affinity()` | `check_vm_node_placement()`, `check_vm_labels()`, `check_vm_affinity()` |
+| vSphere metadata and DI | `verify_vsphere_snapshots()`, `verify_vsphere_serial_preservation()`, `verify_vsphere_boot_configuration()`, `verify_vsphere_warm_deep_inspection()` | `check_snapshots()`, `check_serial_preservation()`, `check_boot_configuration()` |
+
+`verify_excluded_disks()` orchestrates disk-exclusion verification (per-VM kept-disk loop plus the namespace PVC-count assertion) and delegates per-VM disk-identity checks to `libs.providers.vmware.verify_kept_disks_attached`, since `exclude_disks` uses vSphere bus addresses. `verify_vms_instance_type()` is called by `TestConvertorSettingsMigration.test_check_instance_type` in `tests/cold/test_convertor_settings.py` for plans whose VMs specify `instance_type`.
 
 Static-IP preservation applies to vSphere and Hyper-V sources and supports both Windows (`ipconfig /all`) and Linux (`nmcli device show`) guests.
 
@@ -228,6 +232,28 @@ Static-IP preservation applies to vSphere and Hyper-V sources and supports both 
 retry (300s), because a freshly migrated guest accepts the port-forward tunnel before its OpenSSH server is ready.
 `check_vbs_status()` retries the DeviceGuard query itself in the same window, since a guest that answered a probe can
 still refuse the next session.
+
+### `utilities/post_migration_checks.py`
+
+Provides `PostMigrationChecksMixin` (915 lines), inherited by migration test classes to attach 24 shared `test_check_*` methods without duplicating boilerplate:
+
+- `_get_migrated_vm_records()` calls `collect_migrated_vm_records()` once per plan and stores the `MigratedVmRecord` list in the class-scoped `migrated_vm_records_cache` fixture in `conftest.py`, keyed by `(plan["_vm_target_namespace"], tuple(resolve_destination_vm_name(vm) for vm in plan["virtual_machines"]))` and cleared automatically on class teardown.
+- `_get_plan_targets()` returns `[(prepared_plan, self.storage_map, self.network_map, getattr(self, "plan_resource", None))]` by default. Dual-plan copy-offload classes override it to validate both plans.
+- `_ensure_vms_migrated()` skips checks when a class sets `should_check_vms = False` (used by hook tests when a pre-hook fails before VM migration).
+- `check_warm_deep_inspection` defaults to `False`. `test_check_vsphere_warm_deep_inspection` is collected only when both `plan.get("warm_migration")` is truthy and the test class sets `check_warm_deep_inspection = True` (opt-in on the 8 warm classes that attach `create_di_capture_callback()`).
+- The 24 shared methods map 1-to-1 to the `verify_*` helpers in `utilities/post_migration.py` (every `verify_*` above except `verify_vms_instance_type()`, which lives on `TestConvertorSettingsMigration`). Methods scoped to one provider or OS carry that prefix in their name: `test_check_vsphere_*`, `test_check_rhv_*`, `test_check_windows_*`.
+
+Collection-time gating and ordering for `PostMigrationChecksMixin` live in `conftest.py` (`_deselect_inapplicable_post_migration_checks()` and `_order_post_migration_checks()`).
+
+### `utilities/guest_ip_mode.py`
+
+Per-network guest IP mode verification for NetworkMap `networkIPMode` overrides (481 lines):
+
+- `verify_network_map_network_ip_mode()` checks that `NetworkMap.spec.map[].networkIPMode` matches the plan overrides before migration.
+- `verify_preserve_mode_dns_data()` verifies DNS metadata captured for `preserve`-mode networks.
+- `verify_linux_none_ip_mode()` checks Linux interfaces with `networkIPMode: none` have no IPv4 address or default route via `ip -j`.
+- `verify_linux_dhcp_ip_mode()` checks Linux interfaces with `networkIPMode: dhcp` obtained DHCP leases.
+- `verify_windows_dhcp_ip_mode()` checks Windows interfaces with `networkIPMode: dhcp` via `ipconfig /all`.
 
 ### `utilities/shared_disk.py`
 

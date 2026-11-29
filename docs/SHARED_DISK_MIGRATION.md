@@ -91,7 +91,7 @@ tests/shared_disk/test_shared_disk_rhel_migration.py          # Main test class 
                                     ↓
 9. test_verify_pvc_count          → Verify VM2 plan created fewer PVCs
 10. test_verify_shared_disk_data  → Verify both VMs can read/write shared disk
-11. test_check_vms                → Standard post-migration validation
+11. test_check_* (inherited)      → Standard post-migration validation (`PostMigrationChecksMixin`)
 ```
 
 ### Detailed Step-by-Step
@@ -254,14 +254,14 @@ Inside `verify_shared_disk_data()`:
 Result: Bidirectional shared disk access confirmed ✓
 ```
 
-**Step 11: test_check_vms**
+**Step 11: Inherited `test_check_*` checks (`PostMigrationChecksMixin`)**
 ```python
-# Standard post-migration validation
-# - VMs exist and running
-# - SSH connectivity works
-# - Network configured correctly
-# - Storage attached correctly
-check_vms(plan=prepared_plan_vm2, ...)
+# Inherited from PostMigrationChecksMixin:
+# - VMs exist and running (test_check_power_state)
+# - SSH connectivity works (test_check_ssh_connectivity)
+# - Network configured correctly (test_check_network)
+# - Storage attached correctly (test_check_storage)
+# Each check reuses cached MigratedVmRecord entries from collect_migrated_vm_records().
 ```
 
 ## Code Details
@@ -407,20 +407,19 @@ echo 'Data' | sudo tee /mnt/shared_disk/test.txt > /dev/null
 @pytest.mark.parametrize("class_plan_config", [...], indirect=True)
 @pytest.mark.usefixtures("cleanup_migrated_vms")
 @pytest.mark.incremental
-class TestSharedDiskRhelMigration:
+class TestSharedDiskRhelMigration(PostMigrationChecksMixin):
     """Test shared disk migration (MTV-676)."""
 
-    # 6 test methods (see workflow above)
+    # 5 explicit methods + inherited test_check_* methods from PostMigrationChecksMixin
     def test_create_storagemap(self, ...): ...
     def test_create_networkmap(self, ...): ...
     def test_create_plan(self, ...): ...
     def test_migrate_vms(self, ...): ...
     def test_verify_shared_disk_data(self, ...): ...
-    def test_check_vms(self, ...): ...
 ```
 
 **Key Points**:
-- `@pytest.mark.incremental`: If any test fails, remaining tests are skipped
+- `@pytest.mark.incremental`: If a setup, migration, or verify step fails, remaining tests are xfailed (sibling `test_check_*` methods run independently)
 - `@pytest.mark.usefixtures("cleanup_migrated_vms")`: Auto-cleanup VMs after test class
 - Stores resources on class (`self.__class__.storage_map_vm1`) for access across test methods
 
@@ -519,7 +518,8 @@ tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigratio
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_create_plan PASSED
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_migrate_vms PASSED
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_verify_shared_disk_data PASSED
-tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_check_vms PASSED
+tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_check_power_state PASSED
+tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_check_storage PASSED
 
 ======================== 6 of 6 completed, 6 Pass, 0 Fail ========================
 ```
@@ -659,7 +659,7 @@ tests/shared_disk/test_shared_disk_windows_migration.py    # 7-step test class
 4. test_create_plan              → Create single plan with VM-level migrateSharedDisks overrides
 5. test_migrate_vms              → Execute cold migration
 6. test_verify_shared_disk_data  → Bidirectional read/write verification via SSH
-7. test_check_vms                → Standard post-migration validation
+7. test_check_* (inherited)      → Standard post-migration validation (`PostMigrationChecksMixin`)
 ```
 
 ### Test Configuration

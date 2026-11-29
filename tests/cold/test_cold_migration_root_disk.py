@@ -12,7 +12,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms, get_vm_command_output
+from utilities.post_migration import get_vm_command_output
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 from utilities.vmware_guest_operations import LinuxOSRoot, find_alternate_linux_os_root, parse_linux_os_release
 
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
     indirect=True,
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestColdMigrationRootDiskSelection:
+class TestColdMigrationRootDiskSelection(PostMigrationChecksMixin):
     """Cold-migrate a two-OS vSphere VM and select the non-booted Linux root.
 
     Purpose/Regression:
@@ -279,36 +280,3 @@ class TestColdMigrationRootDiskSelection:
                 f"Migrated VM {vm['name']} booted {actual_os['os_id']} {actual_os['version_id']}, "
                 f"expected the discovered alternate root {expected_os['os_id']} {expected_os['version_id']}"
             )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
-    ) -> None:
-        """Run standard checks on the migrated VM.
-
-        Args:
-            prepared_plan: Plan configuration with the migrated VM.
-            source_provider: Registered vSphere source provider.
-            destination_provider: OpenShift destination provider.
-            source_provider_data: Source provider credentials and settings.
-            source_vms_namespace: Namespace used for source VM inventory.
-            source_provider_inventory: Forklift inventory for the source VM.
-            vm_ssh_connections: SSH connection manager for migrated VMs.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )

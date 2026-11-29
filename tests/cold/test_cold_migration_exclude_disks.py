@@ -14,7 +14,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms, verify_excluded_disks
+from utilities.post_migration import verify_excluded_disks
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -23,7 +24,6 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
 
 
 @pytest.mark.vsphere
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
 @pytest.mark.incremental
-class TestExcludeDisksColdMigration:
+class TestExcludeDisksColdMigration(PostMigrationChecksMixin):
     """Cold migration of a vSphere VM with one disk excluded from the migration.
 
     Purpose/Regression:
@@ -298,44 +298,4 @@ class TestExcludeDisksColdMigration:
             ocp_admin_client=ocp_admin_client,
             destination_provider=destination_provider,
             source_provider_inventory=source_provider_inventory,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],  # untyped pytest-testconfig JSON; accessed fields documented below
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager | None",
-    ) -> None:
-        """Validate migrated VMs.
-
-        Args:
-            prepared_plan (dict[str, Any]): Test plan configuration with VM details.
-            source_provider (BaseProvider): Source provider connection.
-            destination_provider (OCPProvider): Destination provider connection.
-            source_provider_data (dict[str, Any]): Source provider configuration.
-            source_vms_namespace (str): Source VMs namespace.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connections for
-                connectivity testing.
-
-        Returns:
-            None.
-
-        Raises:
-            AssertionError: If any VM validation check fails.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.__class__.network_map,
-            storage_map_resource=self.__class__.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )

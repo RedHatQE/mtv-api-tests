@@ -20,16 +20,12 @@ from pytest_testconfig import config as py_config
 from simple_logger.logger import get_logger
 
 from utilities.mtv_migration import execute_migration
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.upgrade import run_mtv_upgrade
 from utilities.utils import get_mtv_version
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
-
-    from libs.base_provider import BaseProvider
-    from libs.forklift_inventory import ForkliftInventory
-    from utilities.ssh_utils import SSHConnectionManager
 
 LOGGER = get_logger(name=__name__)
 
@@ -48,7 +44,7 @@ LOGGER = get_logger(name=__name__)
     ids=["upgrade-cold"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestUpgradeColdMigration:
+class TestUpgradeColdMigration(PostMigrationChecksMixin):
     """Migration resources created before an MTV operator upgrade must stay valid and usable after the upgrade.
 
     Purpose/Regression:
@@ -97,6 +93,10 @@ class TestUpgradeColdMigration:
         conditions for reconciliation errors, and the migration CR status for
         the VM's failed step.
     """
+
+    storage_map: StorageMap
+    network_map: NetworkMap
+    plan_resource: Plan
 
     def test_upgrade_mtv(
         self,
@@ -148,37 +148,17 @@ class TestUpgradeColdMigration:
         fixture_store: dict[str, Any],
         ocp_admin_client: DynamicClient,
         target_namespace: str,
+        pre_upgrade_storage_map: StorageMap,
+        pre_upgrade_network_map: NetworkMap,
         pre_upgrade_plan_resource: Plan,
     ) -> None:
         """Execute migration on the upgraded MTV operator."""
+        self.__class__.storage_map = pre_upgrade_storage_map
+        self.__class__.network_map = pre_upgrade_network_map
+        self.__class__.plan_resource = pre_upgrade_plan_resource
         execute_migration(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
             plan=pre_upgrade_plan_resource,
             target_namespace=target_namespace,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: BaseProvider,
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-        pre_upgrade_network_map: NetworkMap,
-        pre_upgrade_storage_map: StorageMap,
-    ) -> None:
-        """Validate migrated VMs after upgrade."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=pre_upgrade_network_map,
-            storage_map_resource=pre_upgrade_storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )

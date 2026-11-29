@@ -7,7 +7,7 @@ from ocp_resources.provider import Provider
 from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import py_config
 
-from utilities.deep_inspection import DI_RESULTS_KEY, create_di_capture_callback
+from utilities.deep_inspection import create_di_capture_callback
 from utilities.migration_utils import get_cutover_value
 from utilities.mtv_migration import (
     create_plan_resource,
@@ -16,7 +16,7 @@ from utilities.mtv_migration import (
     get_storage_migration_map,
 )
 from utilities.overlay import OverlayLogCapture, verify_overlay_lifecycle
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import get_value_from_py_config, populate_vm_ids
 from utilities.warm_migration_scheduling import ConvertorNodeSelectorTarget, ConvertorPodPlacementObserver
 
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
 
 
 @pytest.mark.vsphere
@@ -46,7 +45,7 @@ if TYPE_CHECKING:
     ids=["rhel8"],
 )
 @pytest.mark.usefixtures("precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
-class TestSanityWarmMtvMigration:
+class TestSanityWarmMtvMigration(PostMigrationChecksMixin):
     """Warm-migrate a running Linux VM with static IP preservation and verify the result including inspection data.
 
     Purpose/Regression:
@@ -109,6 +108,7 @@ class TestSanityWarmMtvMigration:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    check_warm_deep_inspection = True
 
     def test_create_storagemap(
         self,
@@ -278,48 +278,6 @@ class TestSanityWarmMtvMigration:
             overlay_capture.wait_for_complete_logs()
             verify_overlay_lifecycle(capture=overlay_capture)
 
-    def test_check_vms(
-        self,
-        fixture_store,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs.
-
-        Args:
-            fixture_store (dict[str, Any]): Fixture store for DI result retrieval.
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (BaseProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (Namespace): Target namespace for migration.
-            source_vms_namespace (str): Namespace of source VMs.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (dict[str, Any]): SSH connections to migrated VMs.
-
-        Returns:
-            None
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
@@ -336,7 +294,7 @@ class TestSanityWarmMtvMigration:
     ids=["MTV-200 rhel"],
 )
 @pytest.mark.usefixtures("precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
-class TestMtvMigrationWarm2disks2nics:
+class TestMtvMigrationWarm2disks2nics(PostMigrationChecksMixin):
     """Warm-migrate a running VM with two disks and two NICs and verify both survive cutover (MTV-200).
 
     Purpose/Regression:
@@ -379,6 +337,7 @@ class TestMtvMigrationWarm2disks2nics:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    check_warm_deep_inspection = True
 
     def test_create_storagemap(
         self,
@@ -535,48 +494,6 @@ class TestMtvMigrationWarm2disks2nics:
             on_status_poll=di_callback,
         )
 
-    def test_check_vms(
-        self,
-        fixture_store,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs.
-
-        Args:
-            fixture_store (dict[str, Any]): Fixture store for DI result retrieval.
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (BaseProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (Namespace): Target namespace for migration.
-            source_vms_namespace (str): Namespace of source VMs.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (dict[str, Any]): SSH connections to migrated VMs.
-
-        Returns:
-            None
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
@@ -595,7 +512,7 @@ class TestMtvMigrationWarm2disks2nics:
 )
 @pytest.mark.skipif(not get_value_from_py_config("remote_ocp_cluster"), reason="No remote OCP cluster provided")
 @pytest.mark.usefixtures("precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
-class TestWarmRemoteOcp:
+class TestWarmRemoteOcp(PostMigrationChecksMixin):
     """Warm-migrate a running VM to a separate remote OpenShift cluster and verify the result.
 
     Purpose/Regression:
@@ -641,6 +558,7 @@ class TestWarmRemoteOcp:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    check_warm_deep_inspection = True
 
     def test_create_storagemap(
         self,
@@ -798,48 +716,6 @@ class TestWarmRemoteOcp:
             on_status_poll=di_callback,
         )
 
-    def test_check_vms(
-        self,
-        fixture_store,
-        prepared_plan,
-        source_provider,
-        destination_ocp_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs.
-
-        Args:
-            fixture_store (dict[str, Any]): Fixture store for DI result retrieval.
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_ocp_provider (BaseProvider): Destination OCP provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (Namespace): Target namespace for migration.
-            source_vms_namespace (str): Namespace of source VMs.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (dict[str, Any]): SSH connections to migrated VMs.
-
-        Returns:
-            None
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_ocp_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.tier1
@@ -852,7 +728,7 @@ class TestWarmRemoteOcp:
     ids=["rhel8 warm ConvertorNodeSelector"],
 )
 @pytest.mark.usefixtures("precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
-class TestWarmMtvConvertorNodeSelector:
+class TestWarmMtvConvertorNodeSelector(PostMigrationChecksMixin):
     """Recover a warm migration after its ConvertorNodeSelector leaves importer pods unschedulable.
 
     Purpose/Regression:
@@ -888,6 +764,7 @@ class TestWarmMtvConvertorNodeSelector:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    check_warm_deep_inspection = True
 
     # Any: prepared-plan and fixture-store payload shapes are dynamic per tests_params config.
     def test_create_storagemap(
@@ -1047,45 +924,3 @@ class TestWarmMtvConvertorNodeSelector:
             on_status_poll=placement_observer,
         )
         placement_observer.assert_placements_observed()
-
-    def test_check_vms(
-        self,
-        fixture_store: dict[str, Any],
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "BaseProvider",
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str | None,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
-    ) -> None:
-        """Validate migrated VMs.
-
-        Args:
-            fixture_store (dict[str, Any]): Fixture store for DI result retrieval.
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (BaseProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (str): Target namespace for migration.
-            source_vms_namespace (str | None): Namespace of source VMs, if configured.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager): SSH connections to migrated VMs.
-
-        Returns:
-            None
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
-        )

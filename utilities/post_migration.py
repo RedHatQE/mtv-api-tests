@@ -5,14 +5,15 @@ import ipaddress
 import json
 import re
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import go_template
 import humanfriendly
 import jc
 import pytest
-from kubernetes.dynamic.exceptions import ApiException, NotFoundError
+from kubernetes.dynamic.exceptions import NotFoundError
 from ocp_resources.datavolume import DataVolume
 from ocp_resources.forklift_controller import ForkliftController
 from ocp_resources.network_map import NetworkMap
@@ -2341,7 +2342,7 @@ def _verify_warm_vsphere_di(
     if di_results is None:
         raise ValueError(
             f"Plan '{plan_resource.name}': DI results not captured. "
-            f"Pass di_results from create_di_capture_callback() to check_vms()."
+            f"Pass di_results from create_di_capture_callback() to verify_vsphere_warm_deep_inspection()."
         )
     expected_vm_names = {vm["name"] for vm in plan["virtual_machines"]}
     verify_captured_di_results(di_results=di_results, plan_name=plan_resource.name, expected_vm_names=expected_vm_names)
@@ -2493,9 +2494,6 @@ def check_vm_instance_type(vm: dict[str, Any], destination_vm: dict[str, Any]) -
     carry no CPU or memory overrides, and the effective values reported by the VMI must
     match the referenced cluster instancetype.
 
-    Suitable as a check_vms per_vm_extra_checks callback: it raises instead of
-    collecting errors so check_vms reports them uniformly with the other checks.
-
     Args:
         vm: Plan configuration of the VM being validated; must set ``instance_type``.
         destination_vm: Destination VM info dictionary containing provider_vm_api.
@@ -2595,46 +2593,44 @@ def verify_scsi_reservation(
         LOGGER.info(f"VM '{vm_name}': scsiReservation={expected_reservation} verified on {len(lun_disks)} LUN disk(s)")
 
 
-def check_vms(
+@dataclass(frozen=True)
+class MigratedVmRecord:
+    """Collected source and destination state for one migrated VM."""
+
+    vm_config: dict[str, Any]
+    source_vm: dict[str, Any]
+    destination_vm: dict[str, Any]
+    source_vm_data: dict[str, Any]
+    destination_vm_name: str
+
+
+def collect_migrated_vm_records(
     plan: dict[str, Any],
     source_provider: BaseProvider,
     destination_provider: BaseProvider,
-    network_map_resource: NetworkMap,
-    storage_map_resource: StorageMap,
-    source_provider_data: dict[str, Any],
-    # Source namespaces apply only to OpenShift; other providers ignore None.
     source_vms_namespace: str | None,
     source_provider_inventory: ForkliftInventory | None = None,
-    vm_ssh_connections: SSHConnectionManager | None = None,
-    labeled_worker_node: dict[str, Any] | None = None,
-    target_vm_labels: dict[str, Any] | None = None,
-    plan_resource: Plan | None = None,
-    di_results: list[dict[str, Any]] | None = None,
-    per_vm_extra_checks: list[Callable[[dict[str, Any], dict[str, Any]], None]] | None = None,
-) -> None:
-    res: dict[str, list[str]] = {}
+) -> list[MigratedVmRecord]:
+    """Collect source and destination VM dictionaries once per VM in the plan.
 
-    # Use custom VM namespace (always set by prepared_plan fixture)
+    Args:
+        plan: Prepared migration plan containing ``virtual_machines`` and ``_vm_target_namespace``.
+        source_provider: Source provider instance.
+        destination_provider: Destination provider instance.
+        source_vms_namespace: Source VMs namespace (OpenShift source only; ``None`` otherwise).
+        source_provider_inventory: Optional Forklift inventory for source VM queries.
+
+    Returns:
+        Collected ``MigratedVmRecord`` entries in plan VM order.
+    """
     vm_namespace = plan["_vm_target_namespace"]
-
-    # Verify SSL configuration matches the global setting (VMware, RHV, OpenStack)
-    if source_provider.type in (
-        Provider.ProviderType.VSPHERE,
-        Provider.ProviderType.RHV,
-        Provider.ProviderType.OPENSTACK,
-    ):
-        try:
-            check_ssl_configuration(source_provider=source_provider)
-        except Exception as exp:
-            LOGGER.error(f"SSL configuration check failed: {exp}")
-            res.setdefault("_provider", []).append(f"check_ssl_configuration - {str(exp)}")
+    records: list[MigratedVmRecord] = []
 
     for vm in plan["virtual_machines"]:
         vm_name = vm["name"]
         destination_vm_name = resolve_destination_vm_name(vm)
-        res[vm_name] = []
+        source_vm_data: dict[str, Any] = plan.get("source_vms_data", {}).get(vm_name, {})
 
-        source_vm_data: dict[str, Any] = plan.get("source_vms_data", {}).get(vm["name"], {})
         source_vm_kwargs: dict[str, Any] = {
             "name": vm_name,
             "namespace": source_vms_namespace,
@@ -2644,9 +2640,9 @@ def check_vms(
         if source_provider.type == Provider.ProviderType.HYPERV and source_vm_data:
             source_vm_kwargs["win_os"] = source_vm_data["win_os"]
         source_vm = source_provider.vm_dict(**source_vm_kwargs)
-        vm_guest_agent = vm.get("guest_agent")
-        vm_kwargs = {
-            "wait_for_guest_agent": vm_guest_agent,
+
+        vm_kwargs: dict[str, Any] = {
+            "wait_for_guest_agent": vm.get("guest_agent"),
             "name": destination_vm_name,
             "namespace": vm_namespace,
         }
@@ -2654,286 +2650,555 @@ def check_vms(
             vm_kwargs["guest_agent_timeout"] = guest_agent_timeout
         destination_vm = destination_provider.vm_dict(**vm_kwargs)
 
-        # Group 1: All providers — destination checks
-        try:
-            check_vms_power_state(
+        records.append(
+            MigratedVmRecord(
+                vm_config=vm,
                 source_vm=source_vm,
                 destination_vm=destination_vm,
-                source_power_before_migration=vm.get("source_vm_power"),
-                target_power_state=plan.get("target_power_state"),
+                source_vm_data=source_vm_data,
+                destination_vm_name=destination_vm_name,
             )
-        except Exception as exp:
-            res[vm_name].append(f"check_vms_power_state - {str(exp)}")
+        )
 
-        # Feature-specific per-VM checks are supplied by feature callers as
-        # callbacks, keeping check_vms itself feature-neutral. They must run for
-        # OVA plans too, so they stay in the unconditional per-VM section.
-        for extra_check in per_vm_extra_checks or []:
-            display_name = getattr(extra_check, "__name__", type(extra_check).__name__)
-            try:
-                extra_check(vm, destination_vm)
-            except (AssertionError, ValueError) as exp:
-                res[vm_name].append(f"{display_name} - {str(exp)}")
+    return records
 
-        # OpenStack and OCP-source adapters always write the qualified "<namespace>/<name>" form
-        if source_provider.type not in (Provider.ProviderType.OPENSTACK, Provider.ProviderType.OPENSHIFT):
-            try:
-                check_vm_multus_network_name_form(
-                    destination_vm=destination_vm,
-                    network_map_resource=network_map_resource,
-                    vm_namespace=vm_namespace,
-                )
-            except (AssertionError, ValueError) as exp:
-                res[vm_name].append(f"check_vm_multus_network_name_form - {str(exp)}")
 
-        if vm_guest_agent:
-            try:
-                check_guest_agent(destination_vm=destination_vm)
-            except Exception as exp:
-                res[vm_name].append(f"check_guest_agent - {str(exp)}")
+def verify_provider_ssl_configuration(source_provider: BaseProvider) -> None:
+    """Verify source provider SSL configuration matches global config for vSphere, RHV, and OpenStack.
 
-        # SSH connectivity check - only when destination VM is powered on
-        if vm_ssh_connections is not None and destination_vm.get("power_state") == "on":
-            try:
-                check_ssh_connectivity(
-                    vm_name=destination_vm_name,
-                    vm_ssh_connections=vm_ssh_connections,
-                    source_provider_data=source_provider_data,
-                    source_vm_info=source_vm,
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_ssh_connectivity - {str(exp)}")
+    Args:
+        source_provider: Source provider instance.
+    """
+    if source_provider.type in (
+        Provider.ProviderType.VSPHERE,
+        Provider.ProviderType.RHV,
+        Provider.ProviderType.OPENSTACK,
+    ):
+        check_ssl_configuration(source_provider=source_provider)
 
-            # Static IP preservation check - for VMs with preserve_static_ips enabled, migrated from a
-            # provider in _STATIC_IP_PROVIDERS
 
-            # Fail fast: if preserve_static_ips is requested, source_vms_data must exist
-            if plan.get("preserve_static_ips") and source_provider.type in _STATIC_IP_PROVIDERS:
-                if not source_vm_data:
-                    raise ValueError(
-                        f"preserve_static_ips is enabled but source_vms_data is missing for VM '{vm['name']}'. "
-                        "Ensure the prepared_plan fixture populates source_vms_data for static IP verification."
-                    )
+def verify_vms_power_state(records: list[MigratedVmRecord], plan: dict[str, Any]) -> None:
+    """Verify destination power state for every migrated VM in the plan.
 
-            if source_vm_data and plan.get("preserve_static_ips") and source_provider.type in _STATIC_IP_PROVIDERS:
-                try:
-                    check_static_ip_preservation(
-                        vm_name=destination_vm_name,
-                        vm_ssh_connections=vm_ssh_connections,
-                        source_vm_data=source_vm_data,
-                        source_provider_data=source_provider_data,
-                        network_map_resource=network_map_resource,
-                        destination_vm=destination_vm,
-                    )
-                except Exception as exp:
-                    res[vm_name].append(f"check_static_ip_preservation - {str(exp)}")
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+    """
+    target_power_state = plan.get("target_power_state")
+    for record in records:
+        check_vms_power_state(
+            source_vm=record.source_vm,
+            destination_vm=record.destination_vm,
+            source_power_before_migration=record.vm_config.get("source_vm_power"),
+            target_power_state=target_power_state,
+        )
 
-            # NIC name preservation check - only when preserve_static_ips is set
-            # (udev rules are generated by the same firstboot script as static IP preservation)
-            if (
-                source_vm_data
-                and plan.get("preserve_static_ips")
-                and source_provider.type == Provider.ProviderType.VSPHERE
-            ):
-                try:
-                    check_nic_name_preservation(
-                        source_vm_data=source_vm_data,
-                        destination_vm=destination_vm,
-                        network_map_resource=network_map_resource,
-                    )
-                except Exception as exp:
-                    res[vm_name].append(f"check_nic_name_preservation - {str(exp)}")
-        elif vm_ssh_connections is not None:
-            LOGGER.info(
-                f"Skipping SSH connectivity check for VM {vm_name} - destination VM is not powered on "
-                f"(power_state: {destination_vm.get('power_state', 'unknown')})"
+
+def verify_vms_multus_network_name_form(
+    records: list[MigratedVmRecord],
+    source_provider: BaseProvider,
+    network_map_resource: NetworkMap,
+    plan: dict[str, Any],
+) -> None:
+    """Verify Multus ``networkName`` formatting for migrated VMs when applicable.
+
+    OpenStack and OpenShift source adapters always write the qualified ``<namespace>/<name>`` form.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+        network_map_resource: NetworkMap resource used for migration.
+        plan: Prepared migration plan configuration.
+    """
+    if source_provider.type in (Provider.ProviderType.OPENSTACK, Provider.ProviderType.OPENSHIFT):
+        return
+
+    vm_namespace = plan["_vm_target_namespace"]
+    for record in records:
+        check_vm_multus_network_name_form(
+            destination_vm=record.destination_vm,
+            network_map_resource=network_map_resource,
+            vm_namespace=vm_namespace,
+        )
+
+
+def verify_vms_guest_agent(records: list[MigratedVmRecord]) -> None:
+    """Verify guest agent availability on migrated VMs configured with ``guest_agent``.
+
+    Args:
+        records: Collected migrated VM records.
+    """
+    for record in records:
+        if record.vm_config.get("guest_agent"):
+            check_guest_agent(destination_vm=record.destination_vm)
+
+
+def verify_vms_ssh_connectivity(
+    records: list[MigratedVmRecord],
+    vm_ssh_connections: SSHConnectionManager | None,
+    source_provider_data: dict[str, Any],
+) -> None:
+    """Verify SSH connectivity for powered-on migrated VMs when an SSH manager is provided.
+
+    Args:
+        records: Collected migrated VM records.
+        vm_ssh_connections: SSH connection manager, or ``None`` to skip SSH checks.
+        source_provider_data: Provider configuration from ``.providers.json``.
+    """
+    if vm_ssh_connections is None:
+        return
+
+    for record in records:
+        if record.destination_vm.get("power_state") == "on":
+            check_ssh_connectivity(
+                vm_name=record.destination_vm_name,
+                vm_ssh_connections=vm_ssh_connections,
+                source_provider_data=source_provider_data,
+                source_vm_info=record.source_vm,
             )
-
-        if plan.get("target_node_selector") and labeled_worker_node:
-            try:
-                check_vm_node_placement(
-                    destination_vm=destination_vm,
-                    expected_node=labeled_worker_node["node_name"],
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_vm_node_placement - {str(exp)}")
-
-        if plan.get("target_labels") and target_vm_labels:
-            try:
-                check_vm_labels(
-                    destination_vm=destination_vm,
-                    expected_labels=target_vm_labels["vm_labels"],
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_vm_labels - {str(exp)}")
-
-        if plan.get("target_affinity"):
-            try:
-                check_vm_affinity(
-                    destination_vm=destination_vm,
-                    expected_affinity=plan["target_affinity"],
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_vm_affinity - {str(exp)}")
-
-        # Nested virtualization checks not applicable for OCP→OCP migrations
-        if (
-            plan.get("enable_nested_virtualization") is False
-            and source_provider.type != Provider.ProviderType.OPENSHIFT
-        ):
-            try:
-                check_cpu_features(
-                    destination_vm=destination_vm,
-                    expected_features=_NESTED_VIRT_DISABLED_FEATURES,
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_cpu_features - {str(exp)}")
-
-            if (
-                vm_ssh_connections is not None
-                and destination_vm.get("power_state") == "on"
-                and source_vm.get("win_os", False)
-            ):
-                try:
-                    check_vbs_status(
-                        vm_name=destination_vm_name,
-                        vm_ssh_connections=vm_ssh_connections,
-                        source_provider_data=source_provider_data,
-                        source_vm_info=source_vm,
-                    )
-                except Exception as exp:
-                    res[vm_name].append(f"check_vbs_status - {str(exp)}")
-
-        # Group 2: Source-comparison checks — require real source VM data (OVA has none)
-        if source_provider.type != Provider.ProviderType.OVA:
-            if vm.get("instance_type") and check_vm_instance_type not in (per_vm_extra_checks or []):
-                # With a per-VM instanceType, CPU/memory checks are skipped below — the
-                # instancetype verification must be registered or they silently go unverified
-                res[vm_name].append(
-                    f"check_vm_instance_type - VM sets 'instance_type' but check_vm_instance_type is "
-                    "not registered in per_vm_extra_checks; CPU/memory verification would be skipped"
-                )
-            if not vm.get("instance_type"):
-                # With a per-VM instanceType the destination CPU and memory come from
-                # the instancetype, not the source VM — check_vm_instance_type verifies them.
-                try:
-                    check_cpu(source_vm=source_vm, destination_vm=destination_vm)
-                except AssertionError as exp:
-                    res[vm_name].append(f"check_cpu - {str(exp)}")
-
-                try:
-                    check_memory(source_vm=source_vm, destination_vm=destination_vm)
-                except (AssertionError, ValueError) as exp:
-                    res[vm_name].append(f"check_memory - {str(exp)}")
-
-            # TODO: Remove when OCP to OCP migration is done with 2 clusters
-            if source_provider.type != Provider.ProviderType.OPENSHIFT:
-                try:
-                    check_network(
-                        source_vm=source_vm,
-                        destination_vm=destination_vm,
-                        network_migration_map=network_map_resource,
-                    )
-                except Exception as exp:
-                    res[vm_name].append(f"check_network - {str(exp)}")
-
-            try:
-                # Excluded disks are neither copied nor attached, so the destination
-                # count is the source count minus distinct exclusions; an omitted
-                # exclude_disks means an empty list (the VM keeps its full disk set)
-                check_storage(
-                    source_vm=source_vm,
-                    destination_vm=destination_vm,
-                    storage_map_resource=storage_map_resource,
-                    expected_disk_count=len(source_vm["disks"]) - len(set(vm.get("exclude_disks", []))),
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_storage - {str(exp)}")
-
-            if plan.get("pvc_name_template"):
-                try:
-                    check_pvc_names(
-                        source_vm=plan.get("source_vms_data", {}).get(vm["name"], source_vm),
-                        destination_vm=destination_vm,
-                        pvc_name_template=plan["pvc_name_template"],
-                        use_generate_name=plan.get("pvc_name_template_use_generate_name", False),
-                        source_provider=source_provider,
-                        source_provider_inventory=source_provider_inventory,
-                    )
-                except Exception as exp:
-                    res[vm_name].append(f"check_pvc_names - {str(exp)}")
         else:
-            LOGGER.info(f"Skipping source-comparison checks for OVA VM '{vm_name}' (no source stats)")
+            LOGGER.info(
+                f"Skipping SSH connectivity check for VM {record.vm_config['name']} - "
+                f"destination VM is not powered on (power_state: {record.destination_vm.get('power_state', 'unknown')})"
+            )
 
-        # Group 3: vSphere-specific checks
-        if source_provider.type == Provider.ProviderType.VSPHERE:
-            if snapshots_before_migration := vm.get("snapshots_before_migration"):
-                try:
-                    check_snapshots(
-                        snapshots_before_migration=snapshots_before_migration,
-                        snapshots_after_migration=source_vm["snapshots_data"],
-                    )
-                except Exception as exp:
-                    res[vm_name].append(f"check_snapshots - {str(exp)}")
 
-            try:
-                check_serial_preservation(
-                    source_vm=source_vm, destination_vm=destination_vm, destination_provider=destination_provider
-                )
-            except Exception as exp:
-                res[vm_name].append(f"check_serial_preservation - {str(exp)}")
+def verify_vms_static_ip_preservation(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+    vm_ssh_connections: SSHConnectionManager | None,
+    source_provider_data: dict[str, Any],
+    network_map_resource: NetworkMap,
+) -> None:
+    """Verify static IP preservation on powered-on VMs migrated from supported providers.
 
-            # Disk-serial contract (MTV-6854): every migrated disk carries a serial derived
-            # from the source disk UUID. Requires the Forklift inventory for source serials.
-            if source_provider_inventory:
-                # ApiException/TimeoutExpiredError: the inventory lookup performs cluster API
-                # requests; an outage is reported like any other check failure instead of
-                # aborting check_vms before accumulated results are reported (repo rules ban
-                # a bare 'except Exception').
-                try:
-                    verify_disk_serials(
-                        vm=vm,
-                        destination_vm=destination_vm,
-                        source_provider_inventory=source_provider_inventory,
-                    )
-                except (AssertionError, ValueError, TimeoutExpiredError, ApiException) as exp:
-                    res[vm_name].append(f"verify_disk_serials - {str(exp)}")
-            else:
-                LOGGER.info(f"Skipping disk-serial check for VM '{vm_name}' — no source provider inventory")
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+        vm_ssh_connections: SSH connection manager, or ``None`` to skip.
+        source_provider_data: Provider configuration from ``.providers.json``.
+        network_map_resource: NetworkMap resource used for migration.
 
-            try:
-                check_boot_configuration(source_vm=source_vm, destination_vm=destination_vm)
-            except Exception as exp:
-                res[vm_name].append(f"check_boot_configuration - {str(exp)}")
+    Raises:
+        ValueError: If ``preserve_static_ips`` is enabled on a supported provider and
+            ``source_vms_data`` is missing for a powered-on VM.
+    """
+    if vm_ssh_connections is None:
+        return
+    if not plan.get("preserve_static_ips") or source_provider.type not in _STATIC_IP_PROVIDERS:
+        return
 
-            if disconnected_nic_mac := vm.get("disconnected_nic_mac"):
-                try:
-                    check_disconnected_nic_state(
-                        destination_vm=destination_vm,
-                        expected_mac=disconnected_nic_mac,
-                    )
-                except (AssertionError, ValueError) as exp:
-                    res[vm_name].append(f"check_disconnected_nic_state - {str(exp)}")
+    for record in records:
+        if record.destination_vm.get("power_state") != "on":
+            continue
+        if not record.source_vm_data:
+            raise ValueError(
+                f"preserve_static_ips is enabled but source_vms_data is missing for VM '{record.vm_config['name']}'. "
+                "Ensure the prepared_plan fixture populates source_vms_data for static IP verification."
+            )
+        check_static_ip_preservation(
+            vm_name=record.destination_vm_name,
+            vm_ssh_connections=vm_ssh_connections,
+            source_vm_data=record.source_vm_data,
+            source_provider_data=source_provider_data,
+            network_map_resource=network_map_resource,
+            destination_vm=record.destination_vm,
+        )
 
-        # Group 4: RHV-specific checks
-        if rhv_provider(source_provider_data) and isinstance(source_provider, OvirtProvider):
-            try:
-                check_false_vm_power_off(source_provider=source_provider, source_vm=source_vm)
-            except Exception as exp:
-                res[vm_name].append(f"check_false_vm_power_off - {str(exp)}")
 
-    # Group 5: Plan-driven DI verification (warm vSphere)
+def verify_vsphere_nic_name_preservation(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+    network_map_resource: NetworkMap,
+) -> None:
+    """Verify guest NIC names are preserved on powered-on vSphere VMs with ``preserve_static_ips``.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+        network_map_resource: NetworkMap resource used for migration.
+    """
+    if not plan.get("preserve_static_ips") or source_provider.type != Provider.ProviderType.VSPHERE:
+        return
+
+    for record in records:
+        if record.destination_vm.get("power_state") != "on" or not record.source_vm_data:
+            continue
+        check_nic_name_preservation(
+            source_vm_data=record.source_vm_data,
+            destination_vm=record.destination_vm,
+            network_map_resource=network_map_resource,
+        )
+
+
+def verify_vms_node_placement(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    labeled_worker_node: dict[str, Any] | None,
+) -> None:
+    """Verify migrated VMs are scheduled on the target labeled worker node.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        labeled_worker_node: Worker node fixture data with ``node_name``, or ``None``.
+    """
+    if not plan.get("target_node_selector") or not labeled_worker_node:
+        return
+
+    expected_node = labeled_worker_node["node_name"]
+    for record in records:
+        check_vm_node_placement(destination_vm=record.destination_vm, expected_node=expected_node)
+
+
+def verify_vms_labels(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    target_vm_labels: dict[str, Any] | None,
+) -> None:
+    """Verify target labels are applied to every migrated VM.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        target_vm_labels: Target labels fixture data with ``vm_labels``, or ``None``.
+    """
+    if not plan.get("target_labels") or not target_vm_labels:
+        return
+
+    expected_labels = target_vm_labels["vm_labels"]
+    for record in records:
+        check_vm_labels(destination_vm=record.destination_vm, expected_labels=expected_labels)
+
+
+def verify_vms_affinity(records: list[MigratedVmRecord], plan: dict[str, Any]) -> None:
+    """Verify target affinity rules are applied to every migrated VM.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+    """
+    if not plan.get("target_affinity"):
+        return
+
+    expected_affinity = plan["target_affinity"]
+    for record in records:
+        check_vm_affinity(destination_vm=record.destination_vm, expected_affinity=expected_affinity)
+
+
+def verify_vms_cpu_features(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+) -> None:
+    """Verify nested virtualization CPU features are disabled when configured on non-OpenShift sources.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+    """
+    if plan.get("enable_nested_virtualization") is not False or source_provider.type == Provider.ProviderType.OPENSHIFT:
+        return
+
+    for record in records:
+        check_cpu_features(
+            destination_vm=record.destination_vm,
+            expected_features=_NESTED_VIRT_DISABLED_FEATURES,
+        )
+
+
+def verify_windows_vbs_status(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+    vm_ssh_connections: SSHConnectionManager | None,
+    source_provider_data: dict[str, Any],
+) -> None:
+    """Verify Windows VBS status when nested virtualization is disabled on non-OpenShift sources.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+        vm_ssh_connections: SSH connection manager, or ``None`` to skip.
+        source_provider_data: Provider configuration from ``.providers.json``.
+    """
+    if (
+        plan.get("enable_nested_virtualization") is not False
+        or source_provider.type == Provider.ProviderType.OPENSHIFT
+        or vm_ssh_connections is None
+    ):
+        return
+
+    for record in records:
+        if record.destination_vm.get("power_state") == "on" and record.source_vm.get("win_os", False):
+            check_vbs_status(
+                vm_name=record.destination_vm_name,
+                vm_ssh_connections=vm_ssh_connections,
+                source_provider_data=source_provider_data,
+                source_vm_info=record.source_vm,
+            )
+
+
+def verify_vms_cpu(records: list[MigratedVmRecord], source_provider: BaseProvider) -> None:
+    """Verify destination CPU matches source CPU (skips OVA and VMs with ``instance_type``).
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+    """
+    if source_provider.type == Provider.ProviderType.OVA:
+        return
+
+    for record in records:
+        if not record.vm_config.get("instance_type"):
+            check_cpu(source_vm=record.source_vm, destination_vm=record.destination_vm)
+
+
+def verify_vms_memory(records: list[MigratedVmRecord], source_provider: BaseProvider) -> None:
+    """Verify destination memory matches source memory (skips OVA and VMs with ``instance_type``).
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+    """
+    if source_provider.type == Provider.ProviderType.OVA:
+        return
+
+    for record in records:
+        if not record.vm_config.get("instance_type"):
+            check_memory(source_vm=record.source_vm, destination_vm=record.destination_vm)
+
+
+def verify_vms_network(
+    records: list[MigratedVmRecord],
+    source_provider: BaseProvider,
+    network_map_resource: NetworkMap,
+) -> None:
+    """Verify destination networks match source networks and the NetworkMap (skips OVA and OpenShift).
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+        network_map_resource: NetworkMap resource used for migration.
+    """
+    if source_provider.type in (Provider.ProviderType.OVA, Provider.ProviderType.OPENSHIFT):
+        return
+
+    for record in records:
+        check_network(
+            source_vm=record.source_vm,
+            destination_vm=record.destination_vm,
+            network_migration_map=network_map_resource,
+        )
+
+
+def verify_vms_storage(
+    records: list[MigratedVmRecord],
+    source_provider: BaseProvider,
+    storage_map_resource: StorageMap,
+) -> None:
+    """Verify destination storage and disk counts match source VMs (skips OVA).
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+        storage_map_resource: StorageMap resource used for migration.
+    """
+    if source_provider.type == Provider.ProviderType.OVA:
+        return
+
+    for record in records:
+        expected_disk_count = len(record.source_vm["disks"]) - len(set(record.vm_config.get("exclude_disks", [])))
+        check_storage(
+            source_vm=record.source_vm,
+            destination_vm=record.destination_vm,
+            storage_map_resource=storage_map_resource,
+            expected_disk_count=expected_disk_count,
+        )
+
+
+def verify_vms_pvc_names(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+    source_provider_inventory: ForkliftInventory | None,
+) -> None:
+    """Verify destination PVC names match the plan's ``pvc_name_template`` (skips OVA).
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+        source_provider_inventory: Optional Forklift inventory for template context.
+    """
+    if source_provider.type == Provider.ProviderType.OVA or not plan.get("pvc_name_template"):
+        return
+
+    pvc_name_template = plan["pvc_name_template"]
+    use_generate_name = plan.get("pvc_name_template_use_generate_name", False)
+    for record in records:
+        check_pvc_names(
+            source_vm=record.source_vm_data or record.source_vm,
+            destination_vm=record.destination_vm,
+            pvc_name_template=pvc_name_template,
+            use_generate_name=use_generate_name,
+            source_provider=source_provider,
+            source_provider_inventory=source_provider_inventory,
+        )
+
+
+def verify_vms_instance_type(records: list[MigratedVmRecord]) -> None:
+    """Verify cluster instanceType configuration for VMs setting ``instance_type``.
+
+    Args:
+        records: Collected migrated VM records.
+    """
+    for record in records:
+        if record.vm_config.get("instance_type"):
+            check_vm_instance_type(vm=record.vm_config, destination_vm=record.destination_vm)
+
+
+def verify_vsphere_snapshots(records: list[MigratedVmRecord], source_provider: BaseProvider) -> None:
+    """Verify source vSphere snapshots remain intact after migration.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+    """
+    if source_provider.type != Provider.ProviderType.VSPHERE:
+        return
+
+    for record in records:
+        if snapshots_before_migration := record.vm_config.get("snapshots_before_migration"):
+            check_snapshots(
+                snapshots_before_migration=snapshots_before_migration,
+                snapshots_after_migration=record.source_vm["snapshots_data"],
+            )
+
+
+def verify_vsphere_serial_preservation(
+    records: list[MigratedVmRecord],
+    source_provider: BaseProvider,
+    destination_provider: BaseProvider,
+) -> None:
+    """Verify vSphere SMBIOS serial preservation on migrated VMs.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+        destination_provider: Destination provider instance.
+    """
+    if source_provider.type != Provider.ProviderType.VSPHERE:
+        return
+
+    for record in records:
+        check_serial_preservation(
+            source_vm=record.source_vm,
+            destination_vm=record.destination_vm,
+            destination_provider=destination_provider,
+        )
+
+
+def verify_vsphere_disk_serials(
+    records: list[MigratedVmRecord],
+    source_provider: BaseProvider,
+    source_provider_inventory: ForkliftInventory | None,
+) -> None:
+    """Verify vSphere disk serial contract on migrated VMs when inventory is available.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+        source_provider_inventory: Optional Forklift inventory for source disk serials.
+    """
+    if source_provider.type != Provider.ProviderType.VSPHERE:
+        return
+    if not source_provider_inventory:
+        LOGGER.info("Skipping vSphere disk-serial check — no source provider inventory")
+        return
+
+    for record in records:
+        verify_disk_serials(
+            vm=record.vm_config,
+            destination_vm=record.destination_vm,
+            source_provider_inventory=source_provider_inventory,
+        )
+
+
+def verify_vsphere_boot_configuration(records: list[MigratedVmRecord], source_provider: BaseProvider) -> None:
+    """Verify firmware and SecureBoot configuration on vSphere-migrated VMs.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+    """
+    if source_provider.type != Provider.ProviderType.VSPHERE:
+        return
+
+    for record in records:
+        check_boot_configuration(source_vm=record.source_vm, destination_vm=record.destination_vm)
+
+
+def verify_vsphere_disconnected_nic_state(records: list[MigratedVmRecord], source_provider: BaseProvider) -> None:
+    """Verify disconnected NIC link state on vSphere-migrated VMs that configure one.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+    """
+    if source_provider.type != Provider.ProviderType.VSPHERE:
+        return
+
+    for record in records:
+        if disconnected_nic_mac := record.vm_config.get("disconnected_nic_mac"):
+            check_disconnected_nic_state(
+                destination_vm=record.destination_vm,
+                expected_mac=disconnected_nic_mac,
+            )
+
+
+def verify_rhv_false_vm_power_off(
+    records: list[MigratedVmRecord],
+    source_provider: BaseProvider,
+    source_provider_data: dict[str, Any],
+) -> None:
+    """Verify RHV source VMs did not power off unexpectedly during migration.
+
+    Args:
+        records: Collected migrated VM records.
+        source_provider: Source provider instance.
+        source_provider_data: Provider configuration from ``.providers.json``.
+    """
+    if not (rhv_provider(source_provider_data) and isinstance(source_provider, OvirtProvider)):
+        return
+
+    for record in records:
+        check_false_vm_power_off(source_provider=source_provider, source_vm=record.source_vm)
+
+
+def verify_vsphere_warm_deep_inspection(
+    plan_resource: Plan | None,
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+    di_results: list[dict[str, Any]] | None,
+) -> None:
+    """Verify Deep Inspection results for warm vSphere migration plans.
+
+    Args:
+        plan_resource: Plan CR resource, or ``None``.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+        di_results: Captured Deep Inspection results, if any.
+    """
     if (
         plan_resource is not None
         and plan.get("warm_migration")
         and source_provider.type == Provider.ProviderType.VSPHERE
     ):
-        try:
-            _verify_warm_vsphere_di(plan_resource=plan_resource, plan=plan, di_results=di_results)
-        except ValueError as exp:
-            res.setdefault(plan_resource.name, []).append(f"warm_vsphere_di - {exp!s}")
-
-    failed_checks = {vm_name: errors for vm_name, errors in res.items() if errors}
-    if failed_checks:
-        failure_details = "; ".join(f"{vm_name}: [{', '.join(errors)}]" for vm_name, errors in failed_checks.items())
-        pytest.fail(f"VM validation failed — {failure_details}")
+        _verify_warm_vsphere_di(plan_resource=plan_resource, plan=plan, di_results=di_results)

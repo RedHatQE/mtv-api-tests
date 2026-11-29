@@ -264,19 +264,19 @@ The cold sanity test is defined in `tests/cold/test_mtv_cold_migration.py` like 
     ids=["rhel8"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestSanityColdMtvMigration:
+class TestSanityColdMtvMigration(PostMigrationChecksMixin):
     """Cold migration test - sanity check."""
 ```
 
-That class runs the migration as five dependent steps:
+That class runs four setup and migration steps followed by inherited `test_check_*` validations from `PostMigrationChecksMixin`:
 
 - `test_create_storagemap`
 - `test_create_networkmap`
 - `test_create_plan`
 - `test_migrate_vms`
-- `test_check_vms`
+- Applicable `test_check_*` methods (selected for the active plan and source provider at collection time)
 
-The `incremental` marker is what chains them: if any earlier method fails, every later method reports as xfailed rather than failing with a confusing follow-on error.
+The `incremental` marker chains setup and migration steps: if `test_create_*` or `test_migrate_vms` fails, every later method reports as xfailed rather than failing with a confusing follow-on error. Individual `test_check_*` methods are exempted via `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` so sibling post-migration checks still report independently.
 
 Run the whole class, not a single method:
 

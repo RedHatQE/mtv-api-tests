@@ -13,7 +13,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vm_instance_type, check_vms
+from utilities.post_migration import verify_vms_instance_type
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
+    from utilities.post_migration import MigratedVmRecord
 
 
 @pytest.mark.vsphere
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 @pytest.mark.usefixtures("mtv_version_checker")
 @pytest.mark.min_mtv_version("5.0.0")
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestConvertorSettingsAndInstanceType:
+class TestConvertorSettingsAndInstanceType(PostMigrationChecksMixin):
     """Cold-migrate a vSphere VM with a convertor node selector and a per-VM instanceType and verify both.
 
     Purpose/Regression:
@@ -266,36 +267,31 @@ class TestConvertorSettingsAndInstanceType:
             )
             convertor_pod_observer.assert_convertor_pod_observed()
 
-    def test_check_vms(
+    def test_check_instance_type(
         self,
         prepared_plan: dict[str, Any],
         source_provider: "BaseProvider",
         destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
+        source_vms_namespace: str | None,
         source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
+        migrated_vm_records_cache: dict[tuple[str, tuple[str, ...]], list["MigratedVmRecord"]],
     ) -> None:
-        """Run standard checks plus the instanceType verification on the migrated VM.
+        """Verify cluster instanceType configuration on migrated VMs.
 
         Args:
             prepared_plan: Plan configuration with the migrated VM.
             source_provider: Registered vSphere source provider.
             destination_provider: OpenShift destination provider.
-            source_provider_data: Source provider credentials and settings.
-            source_vms_namespace: Namespace used for source VM inventory.
+            source_vms_namespace: Namespace used for source VM inventory, or ``None``.
             source_provider_inventory: Forklift inventory for the source VM.
-            vm_ssh_connections: SSH connection manager for migrated VMs.
+            migrated_vm_records_cache: Per-class cache for collected migrated VM records.
         """
-        check_vms(
+        records = self._get_migrated_vm_records(
             plan=prepared_plan,
             source_provider=source_provider,
             destination_provider=destination_provider,
-            network_map_resource=self.__class__.network_map,
-            storage_map_resource=self.__class__.storage_map,
-            source_provider_data=source_provider_data,
             source_vms_namespace=source_vms_namespace,
+            migrated_vm_records_cache=migrated_vm_records_cache,
             source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            per_vm_extra_checks=[check_vm_instance_type],
         )
+        verify_vms_instance_type(records=records)
