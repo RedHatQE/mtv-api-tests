@@ -320,8 +320,6 @@ human-review checklist is in [`test_plan_schema.md`](test_plan_schema.md).
 - **No rebase on PR branches (MUST):** never rebase or rewrite history on a PR branch; force-push
   is never needed. Bring a PR up to date by merging main INTO the branch. Qodo anchors reviews to
   commit SHAs — a rebase forces a full re-review and loses the approved state.
-- **Test execution prohibition:** AI must NEVER run tests (`pytest`, `uv run pytest`) — they need
-  live clusters, providers, and credentials. Read/analyze/write/fix only.
 - **No module-level provider loading (MUST, hook):** `load_source_providers()` only inside the
   pytest ecosystem (fixtures, hooks) — module-level calls run before pytest parses CLI args like
   `--providers-json` (hook: `check-no-module-load-source-providers`).
