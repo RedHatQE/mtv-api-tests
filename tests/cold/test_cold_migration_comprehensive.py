@@ -108,6 +108,7 @@ class TestColdMigrationComprehensive(PostMigrationChecksMixin):
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    guest_agent_timeout = py_config["tests_params"]["test_cold_migration_comprehensive"]["guest_agent_timeout"]
 
     def test_create_storagemap(
         self,

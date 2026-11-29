@@ -107,6 +107,7 @@ class TestWarmMigrationComprehensive(PostMigrationChecksMixin):
     network_map: NetworkMap
     plan_resource: Plan
     check_warm_deep_inspection = True
+    guest_agent_timeout = py_config["tests_params"]["test_warm_migration_comprehensive"]["guest_agent_timeout"]
 
     def test_create_storagemap(
         self,

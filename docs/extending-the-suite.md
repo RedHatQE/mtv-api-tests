@@ -455,9 +455,8 @@ def test_check_labels(
         source_vms_namespace=source_vms_namespace,
         source_provider_inventory=source_provider_inventory,
         migrated_vm_records_cache=migrated_vm_records_cache,
-        check_fn=lambda records, plan, _sm, _nm, _pr: verify_vms_labels(
+        check_fn=lambda records, _plan, _sm, _nm, _pr: verify_vms_labels(
             records=records,
-            plan=plan,
             target_vm_labels=target_vm_labels,
         ),
     )

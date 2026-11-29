@@ -5659,6 +5659,7 @@ class TestCopyoffloadScaleMigration(_CopyoffloadDiskCountChecksMixin):
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    guest_agent_timeout = py_config["tests_params"]["test_copyoffload_scale_migration"]["guest_agent_timeout"]
 
     def test_create_storagemap(
         self,

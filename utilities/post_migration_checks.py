@@ -280,6 +280,7 @@ class PostMigrationChecksMixin:
     storage_map: StorageMap
     network_map: NetworkMap
     check_warm_deep_inspection: ClassVar[bool] = False
+    guest_agent_timeout: ClassVar[int | None] = None
 
     def _ensure_vms_migrated(self) -> None:
         """Skip post-migration checks when a prior hook failed before VM migration."""
@@ -383,6 +384,7 @@ class PostMigrationChecksMixin:
             destination_provider=destination_provider,
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
+            guest_agent_timeout=self.guest_agent_timeout,
         )
         migrated_vm_records_cache[cache_key] = records
         return records
@@ -462,7 +464,10 @@ class PostMigrationChecksMixin:
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
             migrated_vm_records_cache=migrated_vm_records_cache,
-            check_fn=lambda records, plan, _sm, _nm, _pr: verify_vms_power_state(records=records, plan=plan),
+            check_fn=lambda records, _plan, _sm, _nm, plan_resource: verify_vms_power_state(
+                records=records,
+                target_power_state=plan_resource.target_power_state if plan_resource is not None else None,
+            ),
         )
 
     def test_check_multus_network_name_form(
@@ -667,9 +672,8 @@ class PostMigrationChecksMixin:
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
             migrated_vm_records_cache=migrated_vm_records_cache,
-            check_fn=lambda records, plan, _sm, _nm, _pr: verify_vms_node_placement(
+            check_fn=lambda records, _plan, _sm, _nm, _pr: verify_vms_node_placement(
                 records=records,
-                plan=plan,
                 labeled_worker_node=labeled_worker_node,
             ),
         )
@@ -702,9 +706,8 @@ class PostMigrationChecksMixin:
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
             migrated_vm_records_cache=migrated_vm_records_cache,
-            check_fn=lambda records, plan, _sm, _nm, _pr: verify_vms_labels(
+            check_fn=lambda records, _plan, _sm, _nm, _pr: verify_vms_labels(
                 records=records,
-                plan=plan,
                 target_vm_labels=target_vm_labels,
             ),
         )
@@ -764,9 +767,8 @@ class PostMigrationChecksMixin:
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
             migrated_vm_records_cache=migrated_vm_records_cache,
-            check_fn=lambda records, plan, _sm, _nm, _pr: verify_vms_cpu_features(
+            check_fn=lambda records, _plan, _sm, _nm, _pr: verify_vms_cpu_features(
                 records=records,
-                plan=plan,
                 source_provider=source_provider,
             ),
         )
@@ -801,9 +803,8 @@ class PostMigrationChecksMixin:
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
             migrated_vm_records_cache=migrated_vm_records_cache,
-            check_fn=lambda records, plan, _sm, _nm, _pr: verify_windows_vbs_status(
+            check_fn=lambda records, _plan, _sm, _nm, _pr: verify_windows_vbs_status(
                 records=records,
-                plan=plan,
                 source_provider=source_provider,
                 vm_ssh_connections=vm_ssh_connections,
                 source_provider_data=source_provider_data,

@@ -2655,6 +2655,7 @@ def collect_migrated_vm_records(
     destination_provider: BaseProvider,
     source_vms_namespace: str | None,
     source_provider_inventory: ForkliftInventory | None = None,
+    guest_agent_timeout: int | None = None,
 ) -> list[MigratedVmRecord]:
     """Collect source and destination VM dictionaries once per VM in the plan.
 
@@ -2665,6 +2666,7 @@ def collect_migrated_vm_records(
         destination_provider: Destination provider instance.
         source_vms_namespace: Source VMs namespace (OpenShift source only; ``None`` otherwise).
         source_provider_inventory: Optional Forklift inventory for source VM queries.
+        guest_agent_timeout: Optional destination guest-agent wait timeout override in seconds.
 
     Returns:
         Collected ``MigratedVmRecord`` entries in plan VM order.
@@ -2693,8 +2695,8 @@ def collect_migrated_vm_records(
             "name": destination_vm_name,
             "namespace": vm_namespace,
         }
-        if "guest_agent_timeout" in plan and plan["guest_agent_timeout"] is not None:
-            vm_kwargs["guest_agent_timeout"] = plan["guest_agent_timeout"]
+        if guest_agent_timeout is not None:
+            vm_kwargs["guest_agent_timeout"] = guest_agent_timeout
         destination_vm = destination_provider.vm_dict(**vm_kwargs)
 
         records.append(
@@ -2720,23 +2722,23 @@ def verify_provider_ssl_configuration(source_provider: BaseProvider) -> None:
         check_ssl_configuration(source_provider=source_provider)
 
 
-def verify_vms_power_state(records: list[MigratedVmRecord], plan: dict[str, Any]) -> None:
+def verify_vms_power_state(
+    records: list[MigratedVmRecord],
+    target_power_state: str | None = None,
+) -> None:
     """Verify destination power state for every migrated VM in the plan.
 
     Args:
         records: Collected migrated VM records.
-        plan: Prepared migration plan configuration.
+        target_power_state: Target power state from the created Plan CR, or ``None``.
     """
-    target_power_state = plan["target_power_state"] if "target_power_state" in plan else None
     _run_per_vm_check(
         records=records,
         check_name="check_vms_power_state",
         check_fn=lambda record: check_vms_power_state(
             source_vm=record.source_vm,
             destination_vm=record.destination_vm,
-            source_power_before_migration=record.vm_config["source_vm_power"]
-            if "source_vm_power" in record.vm_config
-            else None,
+            source_power_before_migration=record.vm_config.get("source_vm_power"),
             target_power_state=target_power_state,
         ),
     )
@@ -2822,6 +2824,42 @@ def verify_vms_ssh_connectivity(
     )
 
 
+def _powered_on_static_ip_records(
+    records: list[MigratedVmRecord],
+    plan: dict[str, Any],
+    source_provider: BaseProvider,
+    check_name: str,
+    verification_label: str,
+) -> list[MigratedVmRecord]:
+    """Return powered-on records eligible for static-IP / NIC-name verification.
+
+    Args:
+        records: Collected migrated VM records.
+        plan: Prepared migration plan configuration.
+        source_provider: Source provider instance.
+        check_name: Post-migration check name used for provider applicability lookup.
+        verification_label: Human-readable verification label for missing-data errors.
+
+    Returns:
+        Powered-on ``MigratedVmRecord`` entries, or an empty list when the check does not apply.
+
+    Raises:
+        ValueError: If ``preserve_static_ips`` is enabled on a supported provider and
+            ``source_vms_data`` is missing for a powered-on VM.
+    """
+    if not plan.get("preserve_static_ips", False) or not source_provider.is_post_migration_check_applicable(check_name):
+        return []
+
+    powered_on_records = [record for record in records if record.destination_vm.get("power_state") == "on"]
+    for record in powered_on_records:
+        if not record.source_vm_data:
+            raise ValueError(
+                f"preserve_static_ips is enabled but source_vms_data is missing for VM '{record.vm_config['name']}'. "
+                f"Ensure the prepared_plan fixture populates source_vms_data for {verification_label}."
+            )
+    return powered_on_records
+
+
 def verify_vms_static_ip_preservation(
     records: list[MigratedVmRecord],
     plan: dict[str, Any],
@@ -2839,26 +2877,17 @@ def verify_vms_static_ip_preservation(
         vm_ssh_connections: SSH connection manager, or ``None`` to skip.
         source_provider_data: Provider configuration from ``.providers.json``.
         network_map_resource: NetworkMap resource used for migration.
-
-    Raises:
-        ValueError: If ``preserve_static_ips`` is enabled on a supported provider and
-            ``source_vms_data`` is missing for a powered-on VM.
     """
     if vm_ssh_connections is None:
         return
-    if not plan.get("preserve_static_ips", False) or not source_provider.is_post_migration_check_applicable(
-        "test_check_static_ip_preservation"
-    ):
-        return
 
-    powered_on_records = [record for record in records if record.destination_vm.get("power_state") == "on"]
-    for record in powered_on_records:
-        if not record.source_vm_data:
-            raise ValueError(
-                f"preserve_static_ips is enabled but source_vms_data is missing for VM '{record.vm_config['name']}'. "
-                "Ensure the prepared_plan fixture populates source_vms_data for static IP verification."
-            )
-
+    powered_on_records = _powered_on_static_ip_records(
+        records=records,
+        plan=plan,
+        source_provider=source_provider,
+        check_name="test_check_static_ip_preservation",
+        verification_label="static IP verification",
+    )
     _run_per_vm_check(
         records=powered_on_records,
         check_name="check_static_ip_preservation",
@@ -2887,24 +2916,14 @@ def verify_vsphere_nic_name_preservation(
         plan: Prepared migration plan configuration.
         source_provider: Source provider instance.
         network_map_resource: NetworkMap resource used for migration.
-
-    Raises:
-        ValueError: If ``preserve_static_ips`` is enabled on vSphere and ``source_vms_data`` is
-            missing for a powered-on VM.
     """
-    if not plan.get("preserve_static_ips", False) or not source_provider.is_post_migration_check_applicable(
-        "test_check_vsphere_nic_name_preservation"
-    ):
-        return
-
-    powered_on_records = [record for record in records if record.destination_vm.get("power_state") == "on"]
-    for record in powered_on_records:
-        if not record.source_vm_data:
-            raise ValueError(
-                f"preserve_static_ips is enabled but source_vms_data is missing for VM '{record.vm_config['name']}'. "
-                "Ensure the prepared_plan fixture populates source_vms_data for NIC name verification."
-            )
-
+    powered_on_records = _powered_on_static_ip_records(
+        records=records,
+        plan=plan,
+        source_provider=source_provider,
+        check_name="test_check_vsphere_nic_name_preservation",
+        verification_label="NIC name verification",
+    )
     _run_per_vm_check(
         records=powered_on_records,
         check_name="check_nic_name_preservation",
@@ -2918,22 +2937,14 @@ def verify_vsphere_nic_name_preservation(
 
 def verify_vms_node_placement(
     records: list[MigratedVmRecord],
-    plan: dict[str, Any],
     labeled_worker_node: dict[str, Any],
 ) -> None:
     """Verify migrated VMs are scheduled on the target labeled worker node.
 
     Args:
         records: Collected migrated VM records.
-        plan: Prepared migration plan configuration containing ``target_node_selector``.
         labeled_worker_node: Worker node fixture data with ``node_name``.
-
-    Raises:
-        ValueError: If ``target_node_selector`` is empty.
     """
-    if not plan["target_node_selector"]:
-        raise ValueError("target_node_selector must be non-empty when running verify_vms_node_placement")
-
     expected_node = labeled_worker_node["node_name"]
     _run_per_vm_check(
         records=records,
@@ -2946,22 +2957,14 @@ def verify_vms_node_placement(
 
 def verify_vms_labels(
     records: list[MigratedVmRecord],
-    plan: dict[str, Any],
     target_vm_labels: dict[str, Any],
 ) -> None:
     """Verify target labels are applied to every migrated VM.
 
     Args:
         records: Collected migrated VM records.
-        plan: Prepared migration plan configuration containing ``target_labels``.
         target_vm_labels: Target labels fixture data with ``vm_labels``.
-
-    Raises:
-        ValueError: If ``target_labels`` is empty.
     """
-    if not plan["target_labels"]:
-        raise ValueError("target_labels must be non-empty when running verify_vms_labels")
-
     expected_labels = target_vm_labels["vm_labels"]
     _run_per_vm_check(
         records=records,
@@ -2976,14 +2979,8 @@ def verify_vms_affinity(records: list[MigratedVmRecord], plan: dict[str, Any]) -
     Args:
         records: Collected migrated VM records.
         plan: Prepared migration plan configuration containing ``target_affinity``.
-
-    Raises:
-        ValueError: If ``target_affinity`` is empty.
     """
     expected_affinity = plan["target_affinity"]
-    if not expected_affinity:
-        raise ValueError("target_affinity must be non-empty when running verify_vms_affinity")
-
     _run_per_vm_check(
         records=records,
         check_name="check_vm_affinity",
@@ -2995,23 +2992,16 @@ def verify_vms_affinity(records: list[MigratedVmRecord], plan: dict[str, Any]) -
 
 def verify_vms_cpu_features(
     records: list[MigratedVmRecord],
-    plan: dict[str, Any],
     source_provider: BaseProvider,
 ) -> None:
     """Verify nested virtualization CPU features are disabled when configured on supported providers.
 
     Args:
         records: Collected migrated VM records.
-        plan: Prepared migration plan configuration containing ``enable_nested_virtualization``.
         source_provider: Source provider instance.
-
-    Raises:
-        ValueError: If ``enable_nested_virtualization`` is not ``False``.
     """
     if not source_provider.is_post_migration_check_applicable("test_check_cpu_features"):
         return
-    if plan["enable_nested_virtualization"] is not False:
-        raise ValueError("enable_nested_virtualization must be False when running verify_vms_cpu_features")
 
     _run_per_vm_check(
         records=records,
@@ -3025,7 +3015,6 @@ def verify_vms_cpu_features(
 
 def verify_windows_vbs_status(
     records: list[MigratedVmRecord],
-    plan: dict[str, Any],
     source_provider: BaseProvider,
     vm_ssh_connections: SSHConnectionManager | None,
     source_provider_data: dict[str, Any],
@@ -3034,18 +3023,12 @@ def verify_windows_vbs_status(
 
     Args:
         records: Collected migrated VM records.
-        plan: Prepared migration plan configuration containing ``enable_nested_virtualization``.
         source_provider: Source provider instance.
         vm_ssh_connections: SSH connection manager, or ``None`` to skip.
         source_provider_data: Provider configuration from ``.providers.json``.
-
-    Raises:
-        ValueError: If ``enable_nested_virtualization`` is not ``False``.
     """
     if not source_provider.is_post_migration_check_applicable("test_check_windows_vbs_status"):
         return
-    if plan["enable_nested_virtualization"] is not False:
-        raise ValueError("enable_nested_virtualization must be False when running verify_windows_vbs_status")
     if vm_ssh_connections is None:
         return
 
@@ -3185,16 +3168,11 @@ def verify_vms_pvc_names(
         plan: Prepared migration plan configuration containing ``pvc_name_template``.
         source_provider: Source provider instance.
         source_provider_inventory: Optional Forklift inventory for template context.
-
-    Raises:
-        ValueError: If ``pvc_name_template`` is empty.
     """
     if not source_provider.is_post_migration_check_applicable("test_check_pvc_names"):
         return
 
     pvc_name_template = plan["pvc_name_template"]
-    if not pvc_name_template:
-        raise ValueError("pvc_name_template must be non-empty when running verify_vms_pvc_names")
     use_generate_name = plan.get("pvc_name_template_use_generate_name", False)
     _run_per_vm_check(
         records=records,
