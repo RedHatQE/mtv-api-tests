@@ -7,6 +7,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
+from kubernetes.dynamic.exceptions import ApiException
 
 from libs.base_provider import _PROVIDER_TEST_MARKERS
 from libs.providers.registry import is_post_migration_check_applicable_for_provider
@@ -327,7 +328,7 @@ class PostMigrationChecksMixin:
         for idx, (plan, storage_map, network_map, plan_resource) in enumerate(targets, start=1):
             try:
                 check_fn(plan, storage_map, network_map, plan_resource)
-            except (AssertionError, ValueError) as err:
+            except (AssertionError, ValueError, ApiException) as err:
                 plan_label = plan_resource.name if plan_resource is not None else f"plan_{idx}"
                 failures.append(f"{plan_label}: {err}")
 

@@ -102,23 +102,34 @@ The module most test authors reuse first. It owns `StorageMap`, `NetworkMap`, `P
 | `create_plan_resource()` | build and deploy the `Plan`, including plan flags |
 | `execute_migration()` | create the `Migration` and poll it to completion |
 | `get_migration_for_plan()` | locate the `Migration` CR belonging to a `Plan` |
-| `wait_for_migration_complate()` | poll a migration, with an optional per-poll status callback and an unschedulable-VM fail-fast |
+| `wait_for_migration_complate()` | poll a migration, with an optional per-poll status callback plus unschedulable-VM and NotReady-node fail-fast probes |
 | `wait_for_dual_migration_completion()` | wait for two plans migrating concurrently |
 | `wait_for_concurrent_migration_execution()` | start several migrations and wait for all of them |
 | `get_plan_migration_status()` / `get_vm_suffix()` | status parsing helpers |
 | `resolve_pvc_name_template()` | resolve the per-provider PVC name template |
 | `verify_vm_disk_count()` | assert the migrated disk count matches the source |
 
-`wait_for_migration_complate()` polls `Plan` status every second until `Succeeded` or `Failed`, and additionally re-reads the destination
-`VirtualMachineInstance` objects of the plan's VMs every 30 seconds. When the scheduler reports `PodScheduled=False` with reason
-`Unschedulable` on the same VM for 3 consecutive checks, the wait raises `MigrationVmUnschedulableError` naming the VM and the raw
-scheduler message. The probe matches the destination names the plan reports plus each spec VM's resolved destination name (`targetName`, or the
-sanitised source name), keeps a consecutive count per VM, and runs only on non-terminal polls — a plan that reports `Failed` still raises
-`MigrationPlanExecError` carrying its status. On the poll that reports `Failed`, `wait_for_migration_complate()` first captures the failure
+`wait_for_migration_complate()` polls `Plan` status every second until `Succeeded` or `Failed`, and additionally runs two
+periodic fail-fast probes every 30 seconds on non-terminal polls:
+
+- **Unschedulable VM probe:** re-reads the destination `VirtualMachineInstance` objects of the plan's VMs. When the scheduler
+  reports `PodScheduled=False` with reason `Unschedulable` on the same VM for 3 consecutive checks, the wait raises
+  `MigrationVmUnschedulableError` naming the VM and the raw scheduler message. The probe matches the destination names the plan
+  reports plus each spec VM's resolved destination name (`targetName`, or the sanitised source name), keeps a consecutive count
+  per VM, and runs only on non-terminal polls — a plan that reports `Failed` still raises `MigrationPlanExecError` carrying its
+  status.
+- **Migration-pod node-health probe (`_confirm_migration_pod_node_ready()`):** lists active (non-`Succeeded`, non-`Failed`)
+  conversion pods belonging strictly to this plan's `Migration` (`migration=<uid>`) plus active destination VMIs for this plan's
+  VMs, and inspects only the specific `Node` hosting each pod or VMI (unrelated `NotReady` nodes never fail the plan). Consecutive
+  `NotReady` observations (`Ready` status != `"True"`) are counted per `(pod_name, node_name)` and reset if the pod finishes or
+  the node recovers to `Ready=True`. After 3 consecutive checks (~60-90 seconds), the wait captures failed-plan evidence and
+  raises `MigrationNodeNotReadyError` with plan, pod, node, status, reason, and message.
+
+On the poll that reports `Failed`, `wait_for_migration_complate()` first captures the failure
 evidence (see [Failure Evidence Dumps](troubleshooting-and-diagnostics.html#failure-evidence-dumps)): MTV deletes the failed objects before must-gather runs, so the
 plan's `Conversion` CRs are also re-read every 10 seconds while the plan waits and the last non-empty dump is written when the CR is already gone. The suite never frees
-destination node capacity, so a scheduler rejection is terminal: aborting after ~60-90 seconds
-is preferable to running to `plan_wait_timeout` (1 hour) for a VM that can never start.
+destination node capacity, so a scheduler rejection or confirmed hosting-node outage is terminal: aborting after ~60-90 seconds
+is preferable to running to `plan_wait_timeout` (1 hour) for a migration that can never finish.
 
 ### `utilities/migration_utils.py`
 
@@ -386,7 +397,7 @@ Every custom exception lives in this one module, enforced by the `check-exceptio
 | --- | --- |
 | Provider and cluster | `MissingProvidersFileError`, `ProviderEmptyContentError`, `MtvOperatorNotInstalledError`, `ForkliftPodsNotRunningError`, `RemoteClusterAndLocalCluterNamesError` |
 | VM lifecycle | `VmNotFoundError`, `VmCloneError`, `VmMissingVmxError`, `VmBadDatastoreError`, `VmPipelineError`, `VmMigrationStepMismatchError`, `InvalidVMNameError` |
-| Migration | `MigrationNotFoundError`, `MigrationStatusError`, `MigrationPlanExecError`, `MigrationVmUnschedulableError` |
+| Migration | `MigrationNotFoundError`, `MigrationStatusError`, `MigrationPlanExecError`, `MigrationVmUnschedulableError`, `MigrationNodeNotReadyError` |
 | Guest access | `GuestCommandError`, `SSHConnectionSetupError`, `PowerShellCommandError`, `ConversionError` |
 | Suite lifecycle | `SessionTeardownError`, `ResourceNameNotStartedWithSessionUUIDError`, `OvirtMTVDatacenterNotFoundError`, `OvirtMTVDatacenterStatusError`, `MtvUpgradeError` |
 
