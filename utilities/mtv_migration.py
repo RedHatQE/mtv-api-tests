@@ -102,6 +102,7 @@ _KUBE_PROBE_ERRORS: tuple[type[BaseException], ...] = (
     MaxRetryError,
     OSError,
     ProtocolError,
+    ClusterStateProbeTimeout,
 )
 _KUBE_METADATA_ERRORS: tuple[type[BaseException], ...] = (
     *_KUBE_PROBE_ERRORS,
@@ -861,20 +862,24 @@ def _active_plan_pod_selectors(plan: Plan) -> tuple[list[str], bool]:
     complete = True
 
     try:
-        plan_uid = plan.instance.metadata.uid
+        plan_uid = read_with_deadline(probe=lambda: plan.instance.metadata.uid)
         if plan_uid:
             selectors.append(f"{CONVERSION_POD_LABEL_SELECTOR},plan={plan_uid}")
     except _KUBE_METADATA_ERRORS as err:
         complete = False
         LOGGER.info(f"Could not read UID for plan '{plan.name}': {err}")
 
+    def _read_migration_uid() -> str | None:
+        try:
+            return get_migration_for_plan(plan=plan).instance.metadata.uid
+        except MigrationNotFoundError:
+            # No Migration CR exists yet, so no migration-labeled pod can exist either.
+            return None
+
     try:
-        migration_uid = get_migration_for_plan(plan=plan).instance.metadata.uid
+        migration_uid = read_with_deadline(probe=_read_migration_uid)
         if migration_uid:
             selectors.append(f"{CONVERSION_POD_LABEL_SELECTOR},migration={migration_uid}")
-    except MigrationNotFoundError:
-        # No Migration CR exists yet, so no migration-labeled pod can exist either.
-        pass
     except _KUBE_METADATA_ERRORS as err:
         complete = False
         LOGGER.info(f"Could not resolve Migration UID for plan '{plan.name}': {err}")
@@ -882,13 +887,35 @@ def _active_plan_pod_selectors(plan: Plan) -> tuple[list[str], bool]:
     return selectors, complete
 
 
+def _list_pods_for_selector(
+    client: DynamicClient,
+    namespace: str,
+    label_selector: str,
+) -> list[tuple[str, Any, Any]]:
+    """List pod names, statuses, and specs matching ``label_selector`` in ``namespace``.
+
+    Args:
+        client (DynamicClient): Destination cluster DynamicClient.
+        namespace (str): Target namespace to query.
+        label_selector (str): Kubernetes label selector.
+
+    Returns:
+        list[tuple[str, Any, Any]]: ``(name, status, spec)`` tuples from the pod listing;
+            status and spec are dynamic Kubernetes ``ResourceField`` objects, hence ``Any``.
+    """
+    return [
+        (pod.name, pod.instance.status, pod.instance.spec)
+        for pod in Pod.get(client=client, namespace=namespace, label_selector=label_selector)
+    ]
+
+
 def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
     """Map active migration pods and destination VMIs for ``plan`` to their hosting nodes.
 
     Only pods strictly owned by this plan (via ``plan=<uid>`` or ``migration=<uid>``) and
     destination VMIs for this plan's VMs are included so unrelated workloads or nodes cannot
-    trigger a false failure. Pod and VMI listings are isolated so a transient failure in one
-    still checks results from the other.
+    trigger a false failure. Pod and VMI listings are bounded by ``read_with_deadline`` and
+    isolated so a timeout or transient error in one still checks results from the other.
 
     Args:
         plan (Plan): Plan whose migration is being waited on.
@@ -909,16 +936,20 @@ def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
 
     for pod_selector in selectors:
         try:
-            for pod in Pod.get(client=plan.client, namespace=namespace, label_selector=pod_selector):
-                pod_instance = pod.instance
-                pod_status = pod_instance.status
+            pods = read_with_deadline(
+                probe=lambda: _list_pods_for_selector(
+                    client=plan.client,
+                    namespace=namespace,
+                    label_selector=pod_selector,
+                )
+            )
+            for pod_name, pod_status, pod_spec in pods:
                 phase = pod_status.get("phase") if pod_status is not None else None
                 if phase in _TERMINAL_POD_PHASES:
                     continue
-                pod_spec = pod_instance.spec
                 node_name = pod_spec.get("nodeName") if pod_spec is not None else None
                 if node_name:
-                    pod_nodes[pod.name] = node_name
+                    pod_nodes[pod_name] = node_name
         except _KUBE_PROBE_ERRORS as err:
             pods_readable = False
             LOGGER.info(f"Could not list active migration pods for plan '{plan.name}' ({pod_selector}): {err}")
@@ -926,16 +957,21 @@ def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
     destination_vm_names = _get_destination_vm_names(plan=plan)
     if destination_vm_names:
         try:
-            for vmi in VirtualMachineInstance.get(client=plan.client, namespace=namespace):
-                if vmi.name not in destination_vm_names:
+            vmis = read_with_deadline(
+                probe=lambda: [
+                    (vmi.name, vmi.instance.status)
+                    for vmi in VirtualMachineInstance.get(client=plan.client, namespace=namespace)
+                ]
+            )
+            for vmi_name, vmi_status in vmis:
+                if vmi_name not in destination_vm_names:
                     continue
-                vmi_status = vmi.instance.status
                 vmi_phase = vmi_status.get("phase") if vmi_status is not None else None
                 if vmi_phase in _TERMINAL_VMI_PHASES:
                     continue
                 node_name = vmi_status.get("nodeName") if vmi_status is not None else None
                 if node_name:
-                    pod_nodes.setdefault(vmi.name, node_name)
+                    pod_nodes.setdefault(vmi_name, node_name)
         except _KUBE_PROBE_ERRORS as err:
             vmis_readable = False
             LOGGER.info(f"Could not list destination VMIs for plan '{plan.name}': {err}")
@@ -947,7 +983,10 @@ def _read_node_not_ready_condition(
     client: DynamicClient,
     node_name: str,
 ) -> tuple[bool, tuple[str, str, str] | None]:
-    """Read a specific destination Node's ``Ready`` condition.
+    """Read a specific destination Node's ``Ready`` condition within a bounded deadline.
+
+    Deadline expiry (``ClusterStateProbeTimeout``) is treated as an unreadable Node for this
+    cycle so a stalled API server cannot block the migration wait loop or escape unhandled.
 
     Args:
         client (DynamicClient): Destination cluster DynamicClient.
@@ -959,8 +998,7 @@ def _read_node_not_ready_condition(
             ``(True, (status, reason, message))`` when the Node is NotReady.
     """
     try:
-        node = Node(client=client, name=node_name)
-        node_status = node.instance.status
+        node_status = read_with_deadline(probe=lambda: Node(client=client, name=node_name).instance.status)
         conditions = (node_status.get("conditions") or []) if node_status is not None else []
     except _NODE_READ_ERRORS as err:
         LOGGER.info(f"Could not read Node '{node_name}' status, skipping node-readiness update: {err}")
@@ -987,7 +1025,7 @@ def _confirm_migration_pod_node_ready(
 
     Counts consecutive NotReady observations per ``(pod_name, node_name)`` pair and resets
     counters whenever a pod finishes/disappears (on a complete listing) or its hosting node
-    recovers to ``Ready=True``.
+    recovers to ``Ready=True`` (clearing every retained pair for that node).
 
     Args:
         plan (Plan): Plan whose migration is being waited on.
@@ -1014,7 +1052,8 @@ def _confirm_migration_pod_node_ready(
         if not readable:
             continue
         if not_ready_details is None:
-            hits_by_pod.pop((pod_name, node_name), None)
+            for pair in [pair for pair in hits_by_pod if pair[1] == node_name]:
+                del hits_by_pod[pair]
             continue
 
         ready_status, reason, message = not_ready_details

@@ -128,8 +128,9 @@ periodic fail-fast probes every 30 seconds on non-terminal polls:
 On the poll that reports `Failed`, `wait_for_migration_complate()` first captures the failure
 evidence (see [Failure Evidence Dumps](troubleshooting-and-diagnostics.html#failure-evidence-dumps)): MTV deletes the failed objects before must-gather runs, so the
 plan's `Conversion` CRs are also re-read every 10 seconds while the plan waits and the last non-empty dump is written when the CR is already gone. The suite never frees
-destination node capacity, so a scheduler rejection or confirmed hosting-node outage is terminal: aborting after ~60-90 seconds
-is preferable to running to `plan_wait_timeout` (1 hour) for a migration that can never finish.
+destination node capacity, so a scheduler rejection is terminal. For a hosting-node `NotReady` outage, aborting after 3 consecutive checks (~60-90 seconds) is a deliberate
+fail-fast tradeoff — a node could still recover after the third check, but stopping early with captured evidence is preferable to waiting for `plan_wait_timeout` (1 hour)
+while the migration stalls.
 
 ### `utilities/migration_utils.py`
 
