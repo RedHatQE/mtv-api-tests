@@ -46,9 +46,11 @@ Other public helpers: `resolve_providers_json_path()`, `generate_class_hash_pref
 `extract_vm_from_plan()`, `get_cluster_version()`, `get_cluster_version_str()`, `get_mtv_version()`, `has_mtv_minimum_version()`, `delete_all_vms()`, `generate_ca_cert_file()`,
 `build_ca_bundle_file()`, `background()`, `restore_skip_clone_power_states()`.
 
-`generate_ca_cert_file()` fetches a provider's certificate chain via `openssl s_client` and writes only clean PEM certificate blocks. `build_ca_bundle_file()` merges trusted base
-CA certificates with that provider file into a deduplicated bundle so `create_source_provider()` can pass the combined bundle as `ca_file` for `OpenStackProvider` SDK TLS
-verification while keeping the Kubernetes `Provider` `Secret` (`cacert`/`ca.crt`) limited to the provider's clean PEM chain.
+`generate_ca_cert_file()` fetches a provider's certificate chain via `openssl s_client` and writes only clean PEM certificate blocks. `build_ca_bundle_file()` builds a
+deduplicated bundle combining the provider's PEM chain with a base trust store so `create_source_provider()` can pass it as `ca_file` for `OpenStackProvider` SDK TLS verification
+while keeping the Kubernetes `Provider` `Secret` (`cacert`/`ca.crt`) limited to the provider's clean PEM chain. When `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, or `SSL_CERT_FILE`
+is set, `build_ca_bundle_file()` uses the first configured override (a PEM file or CA directory) as the sole base trust store and raises `ValueError` if that path is missing or contains no valid PEM
+certificates; it uses `requests.utils.DEFAULT_CA_BUNDLE_PATH` and `ssl.get_default_verify_paths().cafile` only when no override variable is set.
 
 `restore_skip_clone_power_states()` puts shared `skip_clone` source VMs back to the power state recorded before plan setup changed it. It drains
 its list, so the setup-failure finalizer and the class teardown call never restore twice, and it attempts every VM before re-raising the first
@@ -74,9 +76,10 @@ tracking — required when a test archives and deletes a Plan mid-run.
 ### `utilities/logger.py`
 
 `setup_logging()` configures the queue-backed suite logger and attaches `_CredentialRedactingFilter` to both the console `StreamHandler` and the rotating file handler, redacting
-log messages (including lazy `%`-formatted `record.args`), `exc_info`/`exc_text` tracebacks, and `stack_info`. `register_redacted_secrets()` registers literal secret values (plus
-distinct HTML-escaped and backslash-escaped variants, sorted longest-first), `redact_credentials()` masks registered secrets with `***` and credential prefix/assignment patterns
-with `*****`, and `separator()` prints a visual break between long-running phases.
+log messages (including lazy `%`-formatted `record.args`), `exc_info`/`exc_text` tracebacks, and `stack_info`. `register_redacted_secrets()` skips values shorter than 4
+characters (after stripping whitespace) and bare credential keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`),
+and registers raw, HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped forms sorted longest-first. `redact_credentials()` applies credential prefix and assignment
+patterns first (masking with `*****`), then replaces registered literal secrets with `***`. `separator()` prints a visual break between long-running phases.
 
 ### `utilities/naming.py`
 
@@ -272,9 +275,9 @@ Inventory-side waits that keep plan data consistent with Forklift's view: `force
 VM `luks_passphrase`, and configured providers for `register_redacted_secrets()`, accepting optional `source_providers` so `clone_provider` secrets are also registered in pool
 mode; nested mappings such as `storage_secret_extra` and `COPYOFFLOAD_STORAGE_SECRET_EXTRA` only contribute values whose own key matches `password`, `passphrase`, `secret`,
 `token`, `api_key`, `apikey`, or `api-key`), `sanitize_test_report()` (redacts pytest test and collection reports, including captured sections, `wasxfail`, `longrepr`, and
-structured tracebacks, called from `pytest_runtest_makereport` and `pytest_collectreport`), `sanitize_junit_xml()` (parses `junit-report.xml` and redacts element text, tails, and
-attributes in place before `enrich_junit_xml()`, skipping xdist workers with `workerinput` present so only the controller or single-process runner that owns `LogXML` rewrites the
-file), and `enrich_junit_xml()`.
+structured tracebacks, called from `pytest_runtest_makereport` and `pytest_collectreport`), `sanitize_junit_xml()` (parses `junit-report.xml`, redacts element text, tails, and
+attributes in place, and writes UTF-8 bytes with an explicit `encoding="utf-8"` XML declaration before `enrich_junit_xml()`, skipping xdist workers with `workerinput` present so
+only the controller or single-process runner that owns `LogXML` rewrites the file), and `enrich_junit_xml()`.
 
 ### `utilities/must_gather.py`
 

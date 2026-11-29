@@ -680,7 +680,9 @@ def _collect_provider_secrets(
         except (MissingProvidersFileError, FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
             return []
 
-        provider_name = py_config.get("source_provider")
+        if "source_provider" not in py_config:
+            return []
+        provider_name = py_config["source_provider"]
         raw_entry = providers.get(provider_name) if isinstance(provider_name, str) else None
         if not isinstance(raw_entry, dict):
             return []
@@ -731,12 +733,12 @@ def collect_configured_secrets(
             secrets.extend(_extract_mapping_secrets(parsed_extra))
 
     for config_key in _SECRET_PY_CONFIG_KEYS:
-        config_value = py_config.get(config_key)
-        if isinstance(config_value, str) and config_value.strip():
-            secrets.append(config_value)
+        if config_key in py_config:
+            config_value = py_config[config_key]
+            if isinstance(config_value, str) and config_value.strip():
+                secrets.append(config_value)
 
-    tests_params = py_config.get("tests_params", {})
-    if isinstance(tests_params, dict):
+    if "tests_params" in py_config and isinstance(tests_params := py_config["tests_params"], dict):
         for test_param in tests_params.values():
             if not isinstance(test_param, dict):
                 continue
@@ -854,7 +856,7 @@ def sanitize_junit_xml(session: pytest.Session) -> None:
     if not xml_path_raw:
         return
 
-    xml_path = Path(xml_path_raw)
+    xml_path = Path(os.path.expandvars(os.path.expanduser(str(xml_path_raw))))
     if not xml_path.is_file():
         return
 
@@ -879,7 +881,4 @@ def sanitize_junit_xml(session: pytest.Session) -> None:
                 changed = True
 
     if changed:
-        xml_path.write_text(
-            ET.tostring(root, encoding="unicode", xml_declaration=True),
-            encoding="utf-8",
-        )
+        xml_path.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))

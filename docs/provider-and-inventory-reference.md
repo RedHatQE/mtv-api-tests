@@ -118,17 +118,19 @@ Provider-specific secret keys and SDK arguments are then added on top (`utilitie
 | `hyperv` | `username`, `password`, `smbUrl`, `smbUser`, `smbPassword`, `cacert` | `host=fqdn`, `cert_validation` set to the cert path or `False` |
 
 > **Warning:** `create_source_provider()` reads `api_url`, `username`, and `password` before provider-specific branching, so every provider entry needs those keys. `version` is
-> also needed for generated resource names. When certificate download is involved, `fqdn` matters too, because `generate_ca_cert_file()` (`utilities/utils.py:306`) connects to
+> also needed for generated resource names. When certificate download is involved, `fqdn` matters too, because `generate_ca_cert_file()` (`utilities/utils.py:308`) connects to
 > `<fqdn>:<port>` (bracketing bare IPv6 hosts) via `openssl s_client -connect <target> -showcerts`, extracts only clean `-----BEGIN CERTIFICATE-----...-----END CERTIFICATE-----`
 > PEM blocks from the output, and raises `ValueError` if none are found.
 
 > **Note:** CA certificate port selection varies by provider: Hyper-V fetches on port **5986**, OpenStack parses the port from `api_url` via `_extract_url_port()` (defaulting to
-> 443 when omitted), and other providers use the default port 443 (`utilities/utils.py:828-856`).
+> 443 when omitted), and other providers use the default port 443 (`utilities/utils.py:870-895`).
 
 > **Note:** In secure mode, `create_source_provider()` writes only the provider's clean PEM chain into the Kubernetes `Provider` `Secret` (`cacert` or `ca.crt`). For
-> `OpenStackProvider`, it also calls `build_ca_bundle_file()` (`utilities/utils.py:339`) to build a separate `<cert_stem>_bundle.crt` that combines trusted base CA certificates
-> (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `requests.utils.DEFAULT_CA_BUNDLE_PATH`, and `ssl.get_default_verify_paths().cafile`, deduplicated by resolved path and
-> PEM block) with the provider's PEM chain, and passes that combined bundle as `ca_file` for SDK TLS verification.
+> `OpenStackProvider`, it also calls `build_ca_bundle_file()` (`utilities/utils.py:368`) to build a separate `<cert_stem>_bundle.crt` and passes it as `ca_file` for SDK TLS
+> verification. When `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, or `SSL_CERT_FILE` is set, the first configured override (a PEM file or CA directory) is used as the sole base trust store (raising `ValueError`
+> if the path is missing or contains no valid PEM certificates) instead of appending default public or system roots. When none of those variables is set, it falls back to
+> `requests.utils.DEFAULT_CA_BUNDLE_PATH` and `ssl.get_default_verify_paths().cafile` (deduplicated by resolved path), then appends the provider's PEM chain and deduplicates PEM
+> blocks.
 
 > **Note:** `create_source_provider()` waits up to 600 seconds for the `Provider` CR to reach `READY`. OVA sources pass `stop_status=None` so a transient NFS `ConnectionFailed` is
 > retried instead of aborting the run (`utilities/utils.py:550`).
@@ -249,8 +251,9 @@ late, map generation will be wrong.
 
 When TLS verification is enabled (`insecure=False`), `create_source_provider()` parses the Keystone port from `api_url` (defaulting to 443) to fetch the provider's clean PEM
 chain with `generate_ca_cert_file()`. Only that clean provider chain goes into the Kubernetes `Provider` `Secret` (`cacert` or `ca.crt`), while `build_ca_bundle_file()` merges it
-with trusted base CA certificates into a separate `<cert_stem>_bundle.crt` passed to `OpenStackProvider` as `ca_file` so SDK calls verify both the provider endpoint and other
-OpenStack services.
+into a separate `<cert_stem>_bundle.crt` with either the first configured CA override (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, or `SSL_CERT_FILE`, failing fast with `ValueError`
+if missing or invalid) or, when no override is set, the default Requests and OpenSSL CA bundles. That bundle is passed to `OpenStackProvider` as `ca_file` so SDK calls verify
+both the provider endpoint and other OpenStack services.
 
 ### Hyper-V
 

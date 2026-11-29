@@ -67,6 +67,8 @@ VALID_NETWORK_IP_MODES: tuple[str, ...] = ("preserve", "dhcp", "none")
 _CSV_PHASE_SUCCEEDED = "Succeeded"
 _CSV_PHASE_SUPERSEDING = ("Replacing", "Deleting")
 _PEM_CERT_PATTERN = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
+# Precedence order for explicit CA bundle environment overrides, matching Requests and OpenSSL.
+_CA_BUNDLE_OVERRIDE_ENV_VARS: tuple[str, ...] = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE")
 
 
 def normalize_source_network(source_vm_nic: dict[str, Any]) -> str | None:
@@ -336,8 +338,40 @@ def generate_ca_cert_file(provider_fqdn: str, cert_file: Path, port: int = 443) 
     return cert_file
 
 
+def _collect_pem_certificates_from_path(ca_path: Path) -> list[str]:
+    """Collect PEM-encoded certificate blocks from a CA file or directory.
+
+    Args:
+        ca_path (Path): Path to a PEM certificate file or a directory of PEM files.
+
+    Returns:
+        list[str]: Extracted PEM certificate blocks in deterministic order.
+    """
+    if ca_path.is_file():
+        return _extract_pem_certificates(raw_text=ca_path.read_text(encoding="utf-8", errors="replace"))
+    if not ca_path.is_dir():
+        return []
+
+    pem_blocks: list[str] = []
+    seen_files: set[Path] = set()
+    for entry in sorted(ca_path.iterdir()):
+        if not entry.is_file():
+            continue
+        resolved = entry.resolve()
+        if resolved in seen_files:
+            continue
+        seen_files.add(resolved)
+        pem_blocks.extend(_extract_pem_certificates(raw_text=entry.read_text(encoding="utf-8", errors="replace")))
+    return pem_blocks
+
+
 def build_ca_bundle_file(cert_file: Path, bundle_file: Path) -> Path:
     """Build a CA bundle combining trusted base CA certificates with a provider certificate file.
+
+    When ``REQUESTS_CA_BUNDLE``, ``CURL_CA_BUNDLE``, or ``SSL_CERT_FILE`` is set, the first
+    configured override path (PEM file or directory) is used as the sole base trust store
+    (matching Requests precedence) rather than appending default public roots. Otherwise,
+    Requests' and OpenSSL's default CA bundles form the base trust store.
 
     Args:
         cert_file (Path): Path to the provider's PEM certificate file.
@@ -347,33 +381,41 @@ def build_ca_bundle_file(cert_file: Path, bundle_file: Path) -> Path:
         Path: Path to the written CA bundle file.
 
     Raises:
-        ValueError: If ``cert_file`` contains no valid PEM certificates.
+        ValueError: If ``cert_file`` contains no valid PEM certificates, or if a configured
+            CA bundle override environment variable does not point to an existing file or
+            directory containing valid PEM certificates.
     """
     provider_pem_blocks = _extract_pem_certificates(raw_text=cert_file.read_text(encoding="utf-8", errors="replace"))
     if not provider_pem_blocks:
         raise ValueError(f"No valid PEM certificates found in {cert_file}")
 
-    candidate_paths: tuple[str | None, ...] = (
-        os.environ.get("REQUESTS_CA_BUNDLE"),
-        os.environ.get("CURL_CA_BUNDLE"),
-        os.environ.get("SSL_CERT_FILE"),
-        requests.utils.DEFAULT_CA_BUNDLE_PATH,
-        ssl.get_default_verify_paths().cafile,
+    override_env = next(
+        ((env_var, env_path) for env_var in _CA_BUNDLE_OVERRIDE_ENV_VARS if (env_path := os.environ.get(env_var))),
+        None,
     )
-
     pem_blocks: list[str] = []
-    seen_paths: set[Path] = set()
-    for raw_path in candidate_paths:
-        if not raw_path:
-            continue
-        candidate = Path(raw_path)
-        if not candidate.is_file():
-            continue
-        resolved = candidate.resolve()
-        if resolved in seen_paths:
-            continue
-        seen_paths.add(resolved)
-        pem_blocks.extend(_extract_pem_certificates(raw_text=resolved.read_text(encoding="utf-8", errors="replace")))
+    if override_env is not None:
+        env_var, env_path = override_env
+        override_path = Path(env_path)
+        if not (override_path.is_file() or override_path.is_dir()):
+            raise ValueError(f"{env_var} points to a non-existent or unsupported CA path: {override_path}")
+        override_pem_blocks = _collect_pem_certificates_from_path(ca_path=override_path)
+        if not override_pem_blocks:
+            raise ValueError(f"{env_var} contains no valid PEM certificates: {override_path}")
+        pem_blocks.extend(override_pem_blocks)
+    else:
+        seen_paths: set[Path] = set()
+        for raw_path in (requests.utils.DEFAULT_CA_BUNDLE_PATH, ssl.get_default_verify_paths().cafile):
+            if not raw_path:
+                continue
+            candidate = Path(raw_path)
+            if not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            pem_blocks.extend(_collect_pem_certificates_from_path(ca_path=resolved))
 
     pem_blocks.extend(provider_pem_blocks)
     deduped_blocks = list(dict.fromkeys(pem_blocks))

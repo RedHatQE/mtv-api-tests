@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import multiprocessing
 import re
@@ -37,6 +38,12 @@ _ASSIGNMENT_LOG_KEYS: list[str] = [
     "apikey",
     "authorization",
 ]
+# Minimum length for literal substring registration; shorter values (such as "a" or "123")
+# would corrupt unrelated log messages, while pattern redaction still masks assigned credentials.
+_MIN_REGISTERED_SECRET_LEN = 4
+# Common credential keywords that must never be registered as global literal substrings,
+# preventing ordinary log prose or key names from being corrupted.
+_EXCLUDED_LITERAL_SECRETS: frozenset[str] = frozenset({*_ASSIGNMENT_LOG_KEYS, "pass"})
 # "Authorization: Bearer <jwt>" and "Authorization: Basic <base64>" put the credential after the
 # scheme, but a bare "basic" is ordinary prose ("basic pod info"), so only bearer stands alone.
 _PREFIX_LOG_PATTERNS: list[str] = [
@@ -74,24 +81,27 @@ _COMPILED_ASSIGNMENT_LOG_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 def register_redacted_secrets(secrets: Iterable[str]) -> None:
     """Register literal secret strings for redaction across logs and test reports.
 
-    Stores non-empty, non-whitespace-only secrets along with their HTML-escaped and
-    backslash-escaped representations when distinct, sorted longest-first so longer
-    secrets mask before shorter substrings.
+    Ignores secrets shorter than ``_MIN_REGISTERED_SECRET_LEN`` (after stripping whitespace) or
+    matching common credential keywords in ``_EXCLUDED_LITERAL_SECRETS`` so global substring
+    replacement cannot corrupt ordinary log prose. For each eligible secret, stores raw,
+    HTML-escaped, backslash-escaped, Python-repr, and JSON-escaped representations, sorted
+    longest-first so longer secrets mask before shorter substrings.
 
     Args:
         secrets (Iterable[str]): Secret strings to register for masking.
     """
     candidates: set[str] = set()
     for secret in secrets:
-        if not secret or not secret.strip():
+        stripped = secret.strip()
+        if len(stripped) < _MIN_REGISTERED_SECRET_LEN or stripped.lower() in _EXCLUDED_LITERAL_SECRETS:
             continue
-        candidates.add(secret)
-        html_escaped = html.escape(secret, quote=True)
-        if html_escaped != secret:
-            candidates.add(html_escaped)
-        backslash_escaped = secret.replace("\\", "\\\\")
-        if backslash_escaped != secret:
-            candidates.add(backslash_escaped)
+        candidates.update((
+            secret,
+            html.escape(secret, quote=True),
+            secret.replace("\\", "\\\\"),
+            repr(secret)[1:-1],
+            json.dumps(secret)[1:-1],
+        ))
 
     if not candidates:
         return
@@ -103,23 +113,27 @@ def register_redacted_secrets(secrets: Iterable[str]) -> None:
 
 
 def redact_credentials(text: str) -> str:
-    """Mask registered secrets and credential patterns in text.
+    """Mask credential patterns and registered literal secrets in text.
+
+    Pattern-based redaction runs before literal secret replacement so a registered
+    secret can never alter a credential key name before its assigned value is masked.
 
     Args:
         text (str): Text that may contain credentials.
 
     Returns:
-        str: Text with registered secrets and credential patterns masked.
+        str: Text with credential patterns and registered secrets masked.
     """
+    for prefix_pattern in _COMPILED_PREFIX_LOG_PATTERNS:
+        text = prefix_pattern.sub(r"\g<label>*****", text)
+    for assignment_pattern in _COMPILED_ASSIGNMENT_LOG_PATTERNS:
+        text = assignment_pattern.sub(r"\1*****", text)
+
     with _REGISTERED_SECRETS_LOCK:
         registered = _registered_secrets
 
     for secret in registered:
         text = redact_secret(text=text, secret=secret)
-    for prefix_pattern in _COMPILED_PREFIX_LOG_PATTERNS:
-        text = prefix_pattern.sub(r"\g<label>*****", text)
-    for assignment_pattern in _COMPILED_ASSIGNMENT_LOG_PATTERNS:
-        text = assignment_pattern.sub(r"\1*****", text)
     return text
 
 
