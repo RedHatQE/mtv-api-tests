@@ -103,6 +103,13 @@ _KUBE_PROBE_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     ProtocolError,
 )
+_KUBE_METADATA_ERRORS: tuple[type[BaseException], ...] = (
+    *_KUBE_PROBE_ERRORS,
+    AttributeError,
+    TypeError,
+    ValueError,
+)
+_NODE_READ_ERRORS: tuple[type[BaseException], ...] = (NotFoundError, *_KUBE_PROBE_ERRORS)
 
 # MTV deletes the failed objects (``deleteVmOnFailMigration``) before must-gather runs, so the
 # evidence of a failed plan is captured on the Failed poll, while it still exists.
@@ -836,19 +843,59 @@ def _confirm_unschedulable_destination_vm(plan: Plan, hits_by_vm: dict[str, int]
         raise MigrationVmUnschedulableError(vm_name=vm_name, scheduler_message=scheduler_message)
 
 
+def _active_plan_pod_selectors(plan: Plan) -> tuple[list[str], bool]:
+    """Return strict label selectors matching this plan's own conversion pods.
+
+    Includes both ``plan=<plan_uid>`` and ``migration=<migration_uid>`` selectors so pods
+    carrying only one of the two labels are still inspected while pods belonging to other
+    plans in the same namespace are never selected.
+
+    Args:
+        plan (Plan): Plan whose migration is being waited on.
+
+    Returns:
+        tuple[list[str], bool]: ``(selectors, complete)`` where ``complete`` is ``False`` if
+            a transient API error prevented resolving the Plan or Migration UID.
+    """
+    selectors: list[str] = []
+    complete = True
+
+    try:
+        plan_uid = plan.instance.metadata.uid
+        if plan_uid:
+            selectors.append(f"{CONVERSION_POD_LABEL_SELECTOR},plan={plan_uid}")
+    except _KUBE_METADATA_ERRORS as err:
+        complete = False
+        LOGGER.info(f"Could not read UID for plan '{plan.name}': {err}")
+
+    try:
+        migration_uid = get_migration_for_plan(plan=plan).instance.metadata.uid
+        if migration_uid:
+            selectors.append(f"{CONVERSION_POD_LABEL_SELECTOR},migration={migration_uid}")
+    except MigrationNotFoundError:
+        # No Migration CR exists yet, so no migration-labeled pod can exist either.
+        pass
+    except _KUBE_METADATA_ERRORS as err:
+        complete = False
+        LOGGER.info(f"Could not resolve Migration UID for plan '{plan.name}': {err}")
+
+    return selectors, complete
+
+
 def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
     """Map active migration pods and destination VMIs for ``plan`` to their hosting nodes.
 
-    Only pods strictly owned by this plan's Migration and destination VMIs for this plan's
-    VMs are included so unrelated workloads or nodes cannot trigger a false failure. Pod and
-    VMI listings are isolated so a transient failure in one still checks results from the other.
+    Only pods strictly owned by this plan (via ``plan=<uid>`` or ``migration=<uid>``) and
+    destination VMIs for this plan's VMs are included so unrelated workloads or nodes cannot
+    trigger a false failure. Pod and VMI listings are isolated so a transient failure in one
+    still checks results from the other.
 
     Args:
         plan (Plan): Plan whose migration is being waited on.
 
     Returns:
         tuple[dict[str, str], bool]: ``(pod_nodes, complete)`` where ``pod_nodes`` maps active
-            pod/VMI name to node name and ``complete`` is ``True`` only when both listings
+            pod/VMI name to node name and ``complete`` is ``True`` only when every listing
             succeeded (so callers only prune stale hit counters on a complete snapshot).
     """
     namespace = _plan_target_namespace(plan=plan)
@@ -856,11 +903,11 @@ def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
         return {}, False
 
     pod_nodes: dict[str, str] = {}
-    pods_readable = True
+    selectors, selectors_complete = _active_plan_pod_selectors(plan=plan)
+    pods_readable = selectors_complete
     vmis_readable = True
 
-    pod_selector = _plan_pod_label_selector(plan=plan)
-    if "migration=" in pod_selector:
+    for pod_selector in selectors:
         try:
             for pod in Pod.get(client=plan.client, namespace=namespace, label_selector=pod_selector):
                 pod_instance = pod.instance
@@ -874,9 +921,7 @@ def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
                     pod_nodes[pod.name] = node_name
         except _KUBE_PROBE_ERRORS as err:
             pods_readable = False
-            LOGGER.info(f"Could not list active migration pods for plan '{plan.name}': {err}")
-    else:
-        pods_readable = False
+            LOGGER.info(f"Could not list active migration pods for plan '{plan.name}' ({pod_selector}): {err}")
 
     destination_vm_names = _get_destination_vm_names(plan=plan)
     if destination_vm_names:
@@ -917,7 +962,7 @@ def _read_node_not_ready_condition(
         node = Node(client=client, name=node_name)
         node_status = node.instance.status
         conditions = (node_status.get("conditions") or []) if node_status is not None else []
-    except (NotFoundError, *_KUBE_PROBE_ERRORS) as err:
+    except _NODE_READ_ERRORS as err:
         LOGGER.info(f"Could not read Node '{node_name}' status, skipping node-readiness update: {err}")
         return False, None
 

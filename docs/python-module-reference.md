@@ -119,7 +119,7 @@ periodic fail-fast probes every 30 seconds on non-terminal polls:
   per VM, and runs only on non-terminal polls — a plan that reports `Failed` still raises `MigrationPlanExecError` carrying its
   status.
 - **Migration-pod node-health probe (`_confirm_migration_pod_node_ready()`):** lists active (non-`Succeeded`, non-`Failed`)
-  conversion pods belonging strictly to this plan's `Migration` (`migration=<uid>`) plus active destination VMIs for this plan's
+  conversion pods belonging strictly to this plan (`plan=<uid>` and `migration=<uid>`) plus active destination VMIs for this plan's
   VMs, and inspects only the specific `Node` hosting each pod or VMI (unrelated `NotReady` nodes never fail the plan). Consecutive
   `NotReady` observations (`Ready` status != `"True"`) are counted per `(pod_name, node_name)` and reset if the pod finishes or
   the node recovers to `Ready=True`. After 3 consecutive checks (~60-90 seconds), the wait captures failed-plan evidence and
