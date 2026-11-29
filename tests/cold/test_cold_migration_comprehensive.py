@@ -6,7 +6,6 @@ from ocp_resources.plan import Plan
 from ocp_resources.provider import Provider
 from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import config as py_config
-from simple_logger.logger import get_logger
 
 from utilities.mtv_migration import (
     create_plan_resource,
@@ -14,18 +13,16 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_network_names
+from utilities.post_migration import verify_vms_network_names
 from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
-
-LOGGER = get_logger(__name__)
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.post_migration import MigratedVmRecord
+    from utilities.post_migration import MigratedVmRecordsCache
 
 
 @pytest.mark.vsphere
@@ -275,12 +272,12 @@ class TestColdMigrationComprehensive(PostMigrationChecksMixin):
         destination_provider: "OCPProvider",
         source_vms_namespace: str | None,
         source_provider_inventory: "ForkliftInventory",
-        migrated_vm_records_cache: dict[tuple[str, tuple[str, ...]], list["MigratedVmRecord"]],
+        migrated_vm_records_cache: "MigratedVmRecordsCache",
     ) -> None:
         """Verify each migrated VM's network and interface names match the plan's networkNameTemplate.
 
-        Skips with a warning for source providers whose Forklift adapter is not
-        confirmed to render networkNameTemplate with the modeled template values.
+        Deselected at collection time for source providers whose Forklift adapter does not
+        render networkNameTemplate with the modeled template values.
 
         Args:
             prepared_plan (dict[str, Any]): Test plan configuration with VM details.
@@ -288,20 +285,13 @@ class TestColdMigrationComprehensive(PostMigrationChecksMixin):
             destination_provider (OCPProvider): Destination provider connection.
             source_vms_namespace (str | None): Source VMs namespace, or ``None``.
             source_provider_inventory (ForkliftInventory): Source provider inventory.
-            migrated_vm_records_cache (dict[tuple[str, tuple[str, ...]], list[MigratedVmRecord]]):
-                Per-class cache for collected migrated VM records.
+            migrated_vm_records_cache (MigratedVmRecordsCache): Per-parametrization cache for
+                collected migrated VM records.
 
         Raises:
             AssertionError: If a network or interface name does not match the template.
         """
-        if not source_provider.renders_network_name_template:
-            LOGGER.warning(
-                f"Skipping network name template check for provider type '{source_provider.type}': "
-                "its Forklift adapter is not confirmed to render networkNameTemplate with the "
-                "modeled template values"
-            )
-            return
-
+        self._ensure_vms_migrated()
         records = self._get_migrated_vm_records(
             plan=prepared_plan,
             source_provider=source_provider,
@@ -310,8 +300,4 @@ class TestColdMigrationComprehensive(PostMigrationChecksMixin):
             migrated_vm_records_cache=migrated_vm_records_cache,
             source_provider_inventory=source_provider_inventory,
         )
-        for record in records:
-            check_network_names(
-                destination_vm=record.destination_vm,
-                network_name_template=prepared_plan["network_name_template"],
-            )
+        verify_vms_network_names(records=records, plan=prepared_plan)

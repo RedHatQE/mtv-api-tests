@@ -434,7 +434,7 @@ Post-migration checks live as focused `verify_*` functions in `utilities/post_mi
 - vSphere snapshots, SMBIOS serial preservation, disk serials, boot configuration, disconnected-NIC state, and warm Deep Inspection results (opt-in via `check_warm_deep_inspection = True` alongside `plan.get("warm_migration")`)
 - RHV false-VM-power-off checks (`test_check_rhv_false_vm_power_off`)
 
-Each mixin method reuses `MigratedVmRecord` entries collected once per plan via `_get_migrated_vm_records()` and stored in the class-scoped `migrated_vm_records_cache` fixture in `conftest.py` (keyed by `(plan["_vm_target_namespace"], tuple(resolve_destination_vm_name(vm) for vm in plan["virtual_machines"]))` and cleared automatically on class teardown):
+Each mixin method reuses `MigratedVmRecord` entries collected once per plan via `_get_migrated_vm_records()` and stored in the `migrated_vm_records_cache` fixture in `conftest.py` (scoped to each `class_plan_config` parametrization, keyed by `(id(plan), plan["_vm_target_namespace"], tuple((vm["name"], resolve_destination_vm_name(vm)) for vm in plan["virtual_machines"]))`, caching collection failures as `None` so sibling checks fail fast, and cleared automatically on parametrization teardown):
 
 ```python
 def test_check_labels(
@@ -445,20 +445,22 @@ def test_check_labels(
     source_vms_namespace: str | None,
     source_provider_inventory: ForkliftInventory,
     target_vm_labels: dict[str, Any],
-    migrated_vm_records_cache: dict[tuple[str, tuple[str, ...]], list[MigratedVmRecord]],
+    migrated_vm_records_cache: MigratedVmRecordsCache,
 ) -> None:
     """Verify target labels are applied to migrated VMs."""
-    self._ensure_vms_migrated()
-    for plan, _storage_map, _network_map, _plan_resource in self._get_plan_targets(prepared_plan):
-        records = self._get_migrated_vm_records(
+    self._run_records_check(
+        prepared_plan=prepared_plan,
+        source_provider=source_provider,
+        destination_provider=destination_provider,
+        source_vms_namespace=source_vms_namespace,
+        source_provider_inventory=source_provider_inventory,
+        migrated_vm_records_cache=migrated_vm_records_cache,
+        check_fn=lambda records, plan, _sm, _nm, _pr: verify_vms_labels(
+            records=records,
             plan=plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            source_vms_namespace=source_vms_namespace,
-            migrated_vm_records_cache=migrated_vm_records_cache,
-            source_provider_inventory=source_provider_inventory,
-        )
-        verify_vms_labels(records=records, plan=plan, target_vm_labels=target_vm_labels)
+            target_vm_labels=target_vm_labels,
+        ),
+    )
 ```
 
 When you add a new post-migration validation:
@@ -467,8 +469,8 @@ When you add a new post-migration validation:
 2. Collect any setup-time data in `prepared_plan` or a dedicated fixture, and pass plan-level MTV fields through `create_plan_resource()` when needed.
 3. Add a focused `verify_*` helper in `utilities/post_migration.py` (or a feature utility such as `utilities/guest_ip_mode.py`). Prefix checks scoped to one provider or OS with that name: `verify_vsphere_*`, `verify_rhv_*`, `verify_windows_*`, or `verify_linux_*`.
 4. Decide where the `test_check_*` method belongs:
-   - **Shared across suites:** add a `test_check_*` method to `PostMigrationChecksMixin` in `utilities/post_migration_checks.py`, register its name in `_POST_MIGRATION_CHECK_METHOD_NAMES` in `conftest.py`, and add its plan/provider gating in `_is_check_applicable_for_plan()` and `_is_check_applicable_for_provider()` (and `_PLAN_OPTION_ONLY_CHECKS` if it depends on an optional plan key).
-   - **Scenario-specific:** add a `test_check_*` method directly on the test class or feature mixin (for example, `TestColdNetworkIpModeLinuxMigration.test_check_linux_dhcp_ip_mode` or `TestConvertorSettingsMigration.test_check_instance_type`). Subclass `test_check_*` methods automatically run after shared mixin checks and can carry targeted markers such as `@pytest.mark.jira("MTV-7040", run=False)`.
+   - **Shared across suites:** add a `test_check_*` method to `PostMigrationChecksMixin` in `utilities/post_migration_checks.py`, register its name in `POST_MIGRATION_CHECK_METHOD_NAMES` in `utilities/post_migration_checks.py`, add its plan gating in `_is_check_applicable_for_plan()` (and `_PLAN_OPTION_ONLY_CHECKS` if it depends on an optional plan key), and declare any provider-specific applicability on the concrete provider classes in `libs/providers/<provider>.py` (resolved via `libs/providers/registry.py`).
+   - **Scenario-specific:** add a `test_check_*` method directly on the test class or feature mixin (for example, `TestColdNetworkIpModeLinuxMigration.test_check_linux_dhcp_ip_mode` or `TestConvertorSettingsMigration.test_check_instance_type`). Subclass `test_check_*` methods automatically run after shared mixin checks, except names that start with `test_check_xcopy`, which run before them as copy-offload checks. Such methods can carry targeted markers such as `@pytest.mark.jira("MTV-7040", run=False)`.
 
 > **Tip:** Negative-path tests keep the same class structure. `tests/hooks/test_post_hook_retain_failed_vm.py` inherits `PostMigrationChecksMixin`, wraps `execute_migration()` in `pytest.raises(MigrationPlanExecError)`, and sets `self.__class__.should_check_vms = validate_hook_failure_and_check_vms(...)`. When `should_check_vms` is `False`, `PostMigrationChecksMixin._ensure_vms_migrated()` skips every inherited `test_check_*` method.
 

@@ -211,7 +211,7 @@ cluster password out of every artifact.
 
 ### `utilities/post_migration.py`
 
-Validation of migrated VMs (3204 lines). `collect_migrated_vm_records()` queries the source and destination providers once per VM in a plan and returns immutable `MigratedVmRecord` entries (`vm_config`, `source_vm`, `destination_vm`, `source_vm_data`, `destination_vm_name`). Twenty-five focused `verify_*` functions consume those records (or plan/provider context) so each validation runs as an independent pytest check instead of one monolithic call.
+Validation of migrated VMs. `collect_migrated_vm_records()` queries the source and destination providers once per VM in a plan and returns shallowly frozen `MigratedVmRecord` entries (`vm_config`, `source_vm`, `destination_vm`, `source_vm_data`, `destination_vm_name` — dataclass attributes cannot be reassigned, though nested dicts remain mutable). Focused `verify_*` functions consume those records (or plan/provider context) and aggregate per-VM failures across multi-VM plans so each validation runs as an independent pytest check instead of one monolithic call.
 
 | Area | Plan-level `verify_*` functions | Underlying per-VM / feature helpers |
 | --- | --- | --- |
@@ -219,7 +219,7 @@ Validation of migrated VMs (3204 lines). `collect_migrated_vm_records()` queries
 | State and guest | `verify_vms_power_state()`, `verify_vms_guest_agent()`, `verify_rhv_false_vm_power_off()` | `check_vms_power_state()`, `check_guest_agent()`, `check_false_vm_power_off()` |
 | Connectivity | `verify_vms_ssh_connectivity()` | `get_ssh_credentials_from_provider_config()`, `check_ssh_connectivity()`, `get_vm_command_output()`, `check_vm_command_output()` |
 | Compute and VBS | `verify_vms_cpu()`, `verify_vms_memory()`, `verify_vms_cpu_features()`, `verify_windows_vbs_status()`, `verify_vms_instance_type()` | `check_cpu()`, `check_memory()`, `check_cpu_features()`, `check_vbs_status()`, `check_vm_instance_type()` |
-| Network and IP | `verify_vms_network()`, `verify_vms_multus_network_name_form()`, `verify_vms_static_ip_preservation()`, `verify_vsphere_nic_name_preservation()`, `verify_vsphere_disconnected_nic_state()` | `check_network()`, `check_network_names()`, `is_multus_network_name_always_qualified()`, `check_vm_multus_network_name_form()`, `get_nic_by_mac()`, `get_all_destinations()`, `map_item_matches_source_network()`, `load_current_interfaces()`, `check_static_ip_preservation()`, `check_nic_name_preservation()`, `check_disconnected_nic_state()` |
+| Network and IP | `verify_vms_network()`, `verify_vms_network_names()`, `verify_vms_multus_network_name_form()`, `verify_vms_static_ip_preservation()`, `verify_vsphere_nic_name_preservation()`, `verify_vsphere_disconnected_nic_state()` | `check_network()`, `check_network_names()`, `is_multus_network_name_always_qualified()`, `check_vm_multus_network_name_form()`, `get_nic_by_mac()`, `get_all_destinations()`, `map_item_matches_source_network()`, `load_current_interfaces()`, `check_static_ip_preservation()`, `check_nic_name_preservation()`, `check_disconnected_nic_state()` |
 | Storage and PVC | `verify_vms_storage()`, `verify_vms_pvc_names()`, `verify_vsphere_disk_serials()` | `check_storage()`, `check_pvc_names()`, `verify_excluded_disks()`, `verify_data_integrity()`, `verify_luks_encryption()`, `verify_rdm_disk_bus_types()`, `verify_scsi_reservation()` |
 | Placement | `verify_vms_node_placement()`, `verify_vms_labels()`, `verify_vms_affinity()` | `check_vm_node_placement()`, `check_vm_labels()`, `check_vm_affinity()` |
 | vSphere metadata and DI | `verify_vsphere_snapshots()`, `verify_vsphere_serial_preservation()`, `verify_vsphere_boot_configuration()`, `verify_vsphere_warm_deep_inspection()` | `check_snapshots()`, `check_serial_preservation()`, `check_boot_configuration()` |
@@ -235,15 +235,14 @@ still refuse the next session.
 
 ### `utilities/post_migration_checks.py`
 
-Provides `PostMigrationChecksMixin` (915 lines), inherited by migration test classes to attach 24 shared `test_check_*` methods without duplicating boilerplate:
+Provides `PostMigrationChecksMixin`, inherited by migration test classes to attach 24 shared `test_check_*` methods without duplicating boilerplate, together with the collection-time gating and ordering helpers called by `pytest_collection_modifyitems` in `conftest.py`:
 
-- `_get_migrated_vm_records()` calls `collect_migrated_vm_records()` once per plan and stores the `MigratedVmRecord` list in the class-scoped `migrated_vm_records_cache` fixture in `conftest.py`, keyed by `(plan["_vm_target_namespace"], tuple(resolve_destination_vm_name(vm) for vm in plan["virtual_machines"]))` and cleared automatically on class teardown.
-- `_get_plan_targets()` returns `[(prepared_plan, self.storage_map, self.network_map, getattr(self, "plan_resource", None))]` by default. Dual-plan copy-offload classes override it to validate both plans.
+- `_get_migrated_vm_records()` calls `collect_migrated_vm_records()` once per plan and stores the `MigratedVmRecord` list in the `migrated_vm_records_cache` fixture in `conftest.py` (scoped to each `class_plan_config` parametrization, keyed by `(id(plan), plan["_vm_target_namespace"], tuple((vm["name"], resolve_destination_vm_name(vm)) for vm in plan["virtual_machines"]))`, caching collection failures as `None` so sibling checks fail fast, and cleared automatically on teardown).
+- `_get_plan_targets()` returns `[(prepared_plan, self.storage_map, self.network_map, getattr(self, "plan_resource", None))]` by default. Dual-plan copy-offload classes override it to validate both plans; `_run_for_plan_targets()` collects failures across targets so a failure in plan 1 does not skip plan 2.
 - `_ensure_vms_migrated()` skips checks when a class sets `should_check_vms = False` (used by hook tests when a pre-hook fails before VM migration).
-- `check_warm_deep_inspection` defaults to `False`. `test_check_vsphere_warm_deep_inspection` is collected only when both `plan.get("warm_migration")` is truthy and the test class sets `check_warm_deep_inspection = True` (opt-in on the 8 warm classes that attach `create_di_capture_callback()`).
-- The 24 shared methods map 1-to-1 to the `verify_*` helpers in `utilities/post_migration.py` (every `verify_*` above except `verify_vms_instance_type()`, which lives on `TestConvertorSettingsMigration`). Methods scoped to one provider or OS carry that prefix in their name: `test_check_vsphere_*`, `test_check_rhv_*`, `test_check_windows_*`.
-
-Collection-time gating and ordering for `PostMigrationChecksMixin` live in `conftest.py` (`_deselect_inapplicable_post_migration_checks()` and `_order_post_migration_checks()`).
+- `check_warm_deep_inspection` defaults to `False`. `test_check_vsphere_warm_deep_inspection` is collected only when both `plan.get("warm_migration", False)` is truthy and the test class sets `check_warm_deep_inspection = True` (opt-in on the 8 warm classes that attach `create_di_capture_callback()`).
+- The 24 shared methods map 1-to-1 to the `verify_*` helpers in `utilities/post_migration.py` (scenario-specific helpers `verify_vms_instance_type()` and `verify_vms_network_names()` are called by `TestConvertorSettingsMigration` and `TestColdMigrationComprehensive`). Methods scoped to one provider or OS carry that prefix in their name: `test_check_vsphere_*`, `test_check_rhv_*`, `test_check_windows_*`.
+- `deselect_inapplicable_post_migration_checks()` and `order_post_migration_checks()` perform collection-time gating and ordering, delegating provider-specific check rules to concrete provider classes via `libs/providers/registry.py`.
 
 ### `utilities/guest_ip_mode.py`
 

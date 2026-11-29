@@ -457,7 +457,7 @@ if (
     "incremental" in item.keywords
     and rep.when == "call"
     and rep.failed
-    and not _item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
+    and not item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
 ):
     item.parent._previousfailed = item
 ```

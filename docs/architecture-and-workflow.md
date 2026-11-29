@@ -140,9 +140,10 @@ in `conftest.py`: a failure in `test_create_*` or `test_migrate_*` still xfails 
 one `test_check_*` check lets sibling checks continue and report independently.
 
 Because pytest collects inherited mixin methods before subclass methods, `pytest_collection_modifyitems` in `conftest.py` runs
-two collection-time passes: `_deselect_inapplicable_post_migration_checks()` removes shared `test_check_*` methods that do not
-apply to the plan or source provider, and `_order_post_migration_checks()` reorders each class into non-check steps, then
-`test_check_xcopy*`, then shared mixin checks in canonical order, then remaining subclass `test_check_*` methods.
+two collection-time passes from `utilities/post_migration_checks.py`: `deselect_inapplicable_post_migration_checks()` removes
+`test_check_*` methods that do not apply to the plan or source provider (delegating provider rules to `libs/providers/`), and
+`order_post_migration_checks()` reorders each class into non-check steps, then `test_check_xcopy*`, then shared mixin checks in
+canonical order, then remaining subclass `test_check_*` methods.
 
 ### Extended Step Patterns
 
@@ -575,16 +576,16 @@ Throttling tests pair that with `execute_migration_monitoring_populator_inflight
 ## 6. Post-Migration Validation
 
 Post-migration validation runs as individual `test_check_*` test methods provided by `PostMigrationChecksMixin`
-(`utilities/post_migration_checks.py`) and backed by 25 focused `verify_*` helpers in `utilities/post_migration.py`.
+(`utilities/post_migration_checks.py`) and backed by focused `verify_*` helpers in `utilities/post_migration.py`.
 
 The first `test_check_*` method on a class calls `collect_migrated_vm_records()` through `_get_migrated_vm_records()`, fetching
-each source and destination VM once into an immutable `MigratedVmRecord` and storing the list in the class-scoped
-`migrated_vm_records_cache` fixture in `conftest.py`, keyed by
-`(plan["_vm_target_namespace"], tuple(resolve_destination_vm_name(vm) for vm in plan["virtual_machines"]))` and cleared
-automatically on class teardown. Every subsequent `test_check_*` method reuses those cached records instead of re-querying the
-providers. Because `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` exempts `test_check_*` failures from setting
-`_previousfailed`, every check reports its own pass or fail result in pytest and JUnit output rather than stopping at the first
-mismatch.
+each source and destination VM once into a shallowly frozen `MigratedVmRecord` and storing the list in the
+`migrated_vm_records_cache` fixture in `conftest.py` (scoped to each `class_plan_config` parametrization, keyed by
+`(id(plan), plan["_vm_target_namespace"], tuple((vm["name"], resolve_destination_vm_name(vm)) for vm in plan["virtual_machines"]))`,
+caching collection failures as `None` so sibling checks fail fast, and cleared automatically on teardown). Every subsequent
+`test_check_*` method reuses those cached records instead of re-querying the providers. Because
+`_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` exempts `test_check_*` failures from setting `_previousfailed`, every
+check reports its own pass or fail result in pytest and JUnit output rather than stopping at the first mismatch.
 
 Checks scoped to a specific provider or guest OS carry that prefix in their name (`test_check_vsphere_*`, `test_check_rhv_*`,
 `test_check_windows_*`, `test_check_linux_*`). `pytest_collection_modifyitems` deselects checks that do not apply to the active

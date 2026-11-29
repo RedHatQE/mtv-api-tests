@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from ocp_resources.provider import Provider
 from openstack import exceptions as os_exc
@@ -24,6 +24,11 @@ class OpenStackProvider(BaseProvider):
     """
     https://docs.openstack.org/openstacksdk/latest/user/guides/compute.html
     """
+
+    SUPPORTS_SSL_CHECK: ClassVar[bool] = True
+    EXCLUDED_POST_MIGRATION_CHECKS: ClassVar[frozenset[str]] = frozenset({
+        "test_check_multus_network_name_form",
+    })
 
     def __init__(
         self,

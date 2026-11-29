@@ -33,7 +33,8 @@ preparation.
 
 ## The Warm Migration Pattern
 
-Warm classes use the same four setup and migration methods as cold classes plus `PostMigrationChecksMixin`, with one behavioral difference in `test_migrate_vms`: it passes a computed `cut_over` timestamp.
+Warm classes use the same four setup and migration methods as cold classes plus `PostMigrationChecksMixin`, with one behavioral difference in `test_migrate_vms`:
+it passes a computed `cut_over` timestamp.
 
 1. `test_create_storagemap`
 2. `test_create_networkmap`
@@ -43,7 +44,8 @@ Warm classes use the same four setup and migration methods as cold classes plus 
 
 The ClusterRole warm classes are the exception to the standard shape. `TestClusterroleWarmMtvMigration`
 (`tests/warm/test_mtv_warm_clusterrole_migration.py`) stops after `test_migrate_vms` and does not inherit `PostMigrationChecksMixin`, because its subject is the
-ClusterRole binding rather than post-migration VM validation. `TestClusterroleWarmWithSccMigration` inherits `PostMigrationChecksMixin` and runs the shared `test_check_*` validations.
+ClusterRole binding rather than post-migration VM validation. `TestClusterroleWarmWithSccMigration` inherits `PostMigrationChecksMixin` and runs the shared `test_check_*`
+validations.
 
 Warm classes that exercise the precopy interval — the standard warm scenarios — also activate the session-scoped `precopy_interval_forkliftcontroller` fixture through
 `@pytest.mark.usefixtures`, which patches the live ForkliftController before any migration starts. The two ClusterRole warm classes
@@ -235,7 +237,9 @@ These are the main warm configurations currently defined in `tests/tests_config/
 
 ## What Warm Tests Validate
 
-Warm tests inherit `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`), which runs each applicable post-migration validation as its own `test_check_*` test method against cached `MigratedVmRecord` entries. That means a warm run checks not only whether MTV finishes, but also whether the migrated VM matches expectations afterward.
+Warm tests inherit `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`), which runs each applicable post-migration validation as its own `test_check_*`
+test method against cached `MigratedVmRecord` entries. That means a warm run checks not only whether MTV finishes, but also whether the migrated VM matches expectations
+afterward.
 
 The standard validation path covers:
 
@@ -248,7 +252,8 @@ The standard validation path covers:
 - SSH connectivity when the destination VM is powered on
 - static IP preservation and, for vSphere, NIC name preservation
 - nested-virtualization CPU features when `enable_nested_virtualization` is `False`
-- plan-driven Deep Inspection results for warm vSphere migrations on the 8 warm classes that attach `create_di_capture_callback()` and set `check_warm_deep_inspection = True` (both `plan.get("warm_migration")` and `check_warm_deep_inspection = True` are required)
+- plan-driven Deep Inspection results for warm vSphere migrations on the 8 warm classes that attach `create_di_capture_callback()` and set `check_warm_deep_inspection = True`
+  (both `plan.get("warm_migration", False)` and `check_warm_deep_inspection = True` are required)
 
 For vSphere sources the suite additionally checks snapshot tracking, serial preservation, and boot configuration.
 

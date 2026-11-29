@@ -521,7 +521,7 @@ tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigratio
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_check_power_state PASSED
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_check_storage PASSED
 
-======================== 6 of 6 completed, 6 Pass, 0 Fail ========================
+======================== 7 of 7 completed, 7 Pass, 0 Fail ========================
 ```
 
 ## Troubleshooting

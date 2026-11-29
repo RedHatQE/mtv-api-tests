@@ -5,7 +5,7 @@ import copy
 import hashlib
 import ipaddress
 
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import shortuuid
 from kubernetes.client.exceptions import ApiException
@@ -181,10 +181,10 @@ def _ensure_datastore_space(
 class VMWareProvider(BaseProvider):
     """https://github.com/vmware/vsphere-automation-sdk-python"""
 
-    @property
-    def renders_network_name_template(self) -> bool:
-        """Whether this source provider's Forklift adapter renders the Plan networkNameTemplate."""
-        return True
+    PROVIDER_CHECK_PREFIX: ClassVar[str | None] = "test_check_vsphere_"
+    SUPPORTS_SSL_CHECK: ClassVar[bool] = True
+    SUPPORTS_STATIC_IP_CHECK: ClassVar[bool] = True
+    renders_network_name_template: ClassVar[bool] = True
 
     DISK_TYPE_MAP = {
         "thin": ("sparse", "Setting disk provisioning to 'thin' (sparse)."),

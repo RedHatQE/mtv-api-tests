@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.post_migration import MigratedVmRecord
+    from utilities.post_migration import MigratedVmRecordsCache
 
 
 @pytest.mark.vsphere
@@ -274,7 +274,7 @@ class TestConvertorSettingsAndInstanceType(PostMigrationChecksMixin):
         destination_provider: "OCPProvider",
         source_vms_namespace: str | None,
         source_provider_inventory: "ForkliftInventory",
-        migrated_vm_records_cache: dict[tuple[str, tuple[str, ...]], list["MigratedVmRecord"]],
+        migrated_vm_records_cache: "MigratedVmRecordsCache",
     ) -> None:
         """Verify cluster instanceType configuration on migrated VMs.
 
