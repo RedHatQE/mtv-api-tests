@@ -1136,7 +1136,6 @@ class PostMigrationChecksMixin:
         prepared_plan: dict[str, Any],
         source_provider: BaseProvider,
         destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
         source_vms_namespace: str | None,
         source_provider_inventory: ForkliftInventory,
         migrated_vm_records_cache: MigratedVmRecordsCache,
@@ -1147,7 +1146,6 @@ class PostMigrationChecksMixin:
             prepared_plan: Prepared migration plan configuration.
             source_provider: Source provider instance.
             destination_provider: Destination OpenShift provider instance.
-            source_provider_data: Source provider configuration data.
             source_vms_namespace: Source VMs namespace, or ``None``.
             source_provider_inventory: Forklift inventory for source VM queries.
             migrated_vm_records_cache: Per-parametrization cache for collected migrated VM records.
@@ -1162,7 +1160,6 @@ class PostMigrationChecksMixin:
             check_fn=lambda records, _plan, _sm, _nm, _pr: verify_rhv_false_vm_power_off(
                 records=records,
                 source_provider=source_provider,
-                source_provider_data=source_provider_data,
             ),
         )
 
