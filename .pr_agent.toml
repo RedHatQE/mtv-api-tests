@@ -44,10 +44,7 @@ require_tests_review = false
 require_score_review = false
 
 [pr_code_suggestions]
-extra_instructions = """
-Focus on Python best practices, security, and maintainability. Follow AGENTS.md and CLAUDE.md standards.
-Do NOT suggest adding unit tests or mocks (forbidden by AGENTS.md), and do NOT flag live E2E runs as pending during PR review.
-"""
+extra_instructions = "Focus on Python best practices, security, and maintainability. Follow AGENTS.md and CLAUDE.md standards."
 focus_only_on_problems = false
 suggestions_score_threshold = 5
 
