@@ -4,7 +4,7 @@
 [config]
 response_language = "en-US"
 add_repo_metadata = true
-add_repo_metadata_file_list = ["AGENTS.md", "CLAUDE.md"]
+add_repo_metadata_file_list = ["AGENTS.md"]
 ignore_pr_title = [
   "^\\[WIP\\]",
   "^WIP:",
@@ -33,7 +33,7 @@ Focus Areas:
 - Python code quality (type annotations, exception handling)
 - Security vulnerabilities (injection, credential exposure)
 - YAML syntax validation
-- Follow AGENTS.md and CLAUDE.md guidelines for project-specific standards
+- Follow AGENTS.md guidelines for project-specific standards
 
 Explicit Exclusions (MUST follow):
 - Do NOT flag missing unit tests, standalone test scripts, or mocks. AGENTS.md forbids unit tests and mocks in this repository; all tests are live end-to-end MTV migration suites.
@@ -44,7 +44,7 @@ require_tests_review = false
 require_score_review = false
 
 [pr_code_suggestions]
-extra_instructions = "Focus on Python best practices, security, and maintainability. Follow AGENTS.md and CLAUDE.md standards."
+extra_instructions = "Focus on Python best practices, security, and maintainability. Follow AGENTS.md standards."
 focus_only_on_problems = false
 suggestions_score_threshold = 5
 
