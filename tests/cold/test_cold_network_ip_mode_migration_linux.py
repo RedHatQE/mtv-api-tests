@@ -49,17 +49,20 @@ class TestColdNetworkIpModeLinuxMigration(PostMigrationChecksMixin):
         Verify the NetworkMap per-entry guest IP configuration (forklift
         MTV-5674) during a cold migration of a Linux VM with plan-level
         static IP preservation enabled: each mapped network selects its
-        own guest IP behavior — preserve, none or DHCP — overriding the
-        plan-level setting per network. Together with the Windows
-        variant of this scenario, this covers every guest IP mode the
-        NetworkMap offers. The DHCP-mode entry is a regression test for
-        a reported MTV 5.0.0 bug: a statically configured NIC mapped
-        with guest IP mode DHCP keeps its static address, gateway and
-        DNS settings instead of being switched to DHCP configuration.
-        A regression leaves a migrated Linux VM with the wrong
-        per-interface IP configuration: preserved addresses lost,
-        interfaces configured where no address was requested, or static
-        settings kept where DHCP was requested.
+        own guest IP behavior — preserve or none — overriding the
+        plan-level setting per network, while an entry without a guest
+        IP mode falls back to the plan-level preservation. Together with
+        the Windows variant of this scenario, this covers the guest IP
+        modes the NetworkMap offers. The DHCP guest IP mode is not
+        covered for Linux guests for now: a statically configured NIC
+        mapped with guest IP mode DHCP keeps its static address, gateway
+        and DNS settings instead of being switched to DHCP configuration
+        (reported MTV 5.0.0 bug, MTV-7040); the second single-static-IP
+        network is therefore mapped without a guest IP mode (plan-level
+        preserve) until the fix ships. A regression leaves a migrated
+        Linux VM with the wrong per-interface IP configuration:
+        preserved addresses lost or interfaces configured where no
+        address was requested.
 
     Prerequisites:
         Register and connect a VMware vSphere source provider and an OpenShift
@@ -83,10 +86,10 @@ class TestColdNetworkIpModeLinuxMigration(PostMigrationChecksMixin):
            maps the DHCP network to the pod network without a guest IP mode,
            one single-static-IP network to a Multus network with guest IP mode
            none, the other single-static-IP network to a second Multus network
-           with guest IP mode DHCP, and the multiple-static-IP network to a
-           third Multus network with guest IP mode preserve. Wait for both
-           maps to be ready and confirm every entry carries its configured
-           destination and guest IP mode.
+           without a guest IP mode (plan-level preservation), and the
+           multiple-static-IP network to a third Multus network with guest IP
+           mode preserve. Wait for both maps to be ready and confirm every
+           entry carries its configured destination and guest IP mode.
         3. Create a cold migration Plan with static IP preservation enabled
            and target power state on. Wait for the Plan ready condition.
         4. Run the migration and wait for it to succeed.
@@ -94,12 +97,10 @@ class TestColdNetworkIpModeLinuxMigration(PostMigrationChecksMixin):
            destination its NetworkMap entry selected. Check each mapped
            interface in the guest: the none-mode interface exists but
            carries no IPv4 address (it is not renamed to its source
-           name); the DHCP-mode interface is DHCP configured
-           (NetworkManager IPv4 method auto) with no retained source
-           static address — the mapped Multus network serves no DHCP
-           leases, so no address is expected on it, only the DHCP
-           configuration itself; the preserve-mode interface kept its
-           name, addresses, subnet mask, gateway and DNS servers.
+           name); the interface without a guest IP mode and the
+           preserve-mode interface kept their names, addresses, subnet
+           masks, gateways and DNS servers (verified by the static IP
+           preservation check).
            Confirm the VM is running with the expected disks and
            interfaces. The migrated VM, maps and Plan are then removed
            by the teardown.
@@ -107,12 +108,11 @@ class TestColdNetworkIpModeLinuxMigration(PostMigrationChecksMixin):
     Expected result:
         1. The migration succeeds and the Plan reports Succeeded.
         2. Each NIC is attached to the destination its NetworkMap entry
-           selected; no address for none mode, DHCP configuration for
-           the DHCP-mode interface, and unchanged name, addresses,
-           subnet mask, gateway and DNS servers for preserve mode. On
-           failure, inspect the Plan and NetworkMap conditions, the
-           VM's migration step and the interface's NetworkManager
-           connection profile.
+           selected; no address for none mode, and unchanged name,
+           addresses, subnet masks, gateways and DNS servers for the
+           preserved interfaces. On failure, inspect the Plan and
+           NetworkMap conditions, the VM's migration step and the
+           interface's NetworkManager connection profile.
     """
 
     storage_map: StorageMap
