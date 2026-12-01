@@ -243,7 +243,7 @@ Static-IP preservation applies to vSphere and Hyper-V sources and supports both 
 `check_ssh_connectivity()` waits for the guest to serve SSH sessions through the shared `_wait_for_ssh_connection()`
 retry (300s), because a freshly migrated guest accepts the port-forward tunnel before its OpenSSH server is ready.
 `check_vbs_status()` retries the DeviceGuard query itself in the same window, since a guest that answered a probe can
-still refuse the next session.
+still refuse the next session or drop the channel mid-command (`rc=-1`, no exit status received).
 
 ### `utilities/post_migration_checks.py`
 

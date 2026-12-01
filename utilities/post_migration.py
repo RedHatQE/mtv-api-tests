@@ -1048,7 +1048,8 @@ def check_vbs_status(
     to confirm VirtualizationBasedSecurityStatus is not 2 (running).
     Status 1 (enabled but not running) is expected when nested virtualization
     extensions are disabled at the emulator level. The query retries for 300s
-    because a freshly migrated guest can refuse SSH sessions intermittently.
+    because a freshly migrated guest can refuse SSH sessions intermittently or
+    drop the command channel without an exit status.
 
     Args:
         vm_name (str): Name of the VM to check
@@ -1057,7 +1058,8 @@ def check_vbs_status(
         source_vm_info (dict[str, Any]): VM information including OS type
 
     Raises:
-        TimeoutExpiredError: If an SSH session cannot be opened within 300s
+        TimeoutExpiredError: If the VBS status cannot be queried within 300s
+            (SSH sessions keep failing or channels keep dropping)
         ValueError: If credentials are not found or VBS status command fails
         AssertionError: If VBS is still running (status 2)
     """
@@ -1081,7 +1083,7 @@ def check_vbs_status(
 
         Returns:
             tuple[int, str, str] | None: The command result, or None when the session could not be
-                opened (retry).
+                opened or the channel closed without an exit status (retry).
         """
         try:
             with ssh_conn:
@@ -1093,6 +1095,12 @@ def check_vbs_status(
                 rc, stdout, err = executor.run_cmd(vbs_cmd)
         except _SSH_TRANSIENT_ERRORS as e:
             LOGGER.warning(f"SSH connection failed for VM {vm_name}: {type(e).__name__}: {e} - retrying...")
+            return None
+
+        # rc=-1 is paramiko's recv_exit_status() sentinel for a channel closed without an exit
+        # status (session dropped mid-command), never a real Windows process exit code — retry it.
+        if rc == -1:
+            LOGGER.warning(f"SSH channel for VM {vm_name} closed without an exit status - retrying...")
             return None
 
         return rc, stdout, err
@@ -1109,13 +1117,14 @@ def check_vbs_status(
                 break
     except TimeoutExpiredError as e:
         raise TimeoutExpiredError(
-            f"SSH connectivity to VM {vm_name} could not be established after {_SSH_RETRY_TIMEOUT_SECONDS}s"
+            f"VBS status of VM {vm_name} could not be queried after {_SSH_RETRY_TIMEOUT_SECONDS}s "
+            "(SSH sessions kept failing or channels closed without an exit status)"
         ) from e
 
     assert vbs_result is not None, "TimeoutSampler yielded without a command result"
     rc, stdout, err = vbs_result
     if rc != 0:
-        raise ValueError(f"VBS status command failed on VM '{vm_name}'. rc={rc}, stderr={err}")
+        raise ValueError(f"VBS status command failed on VM '{vm_name}'. rc={rc}, stderr={err}, stdout={stdout}")
 
     vbs_status = stdout.strip()
     assert vbs_status != _VBS_STATUS_RUNNING, (

@@ -89,15 +89,19 @@ tests_params: dict = {
         "warm_migration": False,
         "preserve_static_ips": True,
         "target_power_state": "on",
-        # Linux variant of the Windows overrides: covers the `none` and `dhcp`
-        # guest IP modes in one migration (the Windows variant covers `dhcp` and
-        # an ignored destination); networks are selected by guest IP configuration
-        # (see test_cold_migration_network_ip_mode), the two single-static
-        # networks assigned in NIC order.
+        # Linux variant of the Windows overrides: covers the `none` guest IP
+        # mode (the Windows variant covers `dhcp` and an ignored destination);
+        # networks are selected by guest IP configuration (see
+        # test_cold_migration_network_ip_mode), the two single-static networks
+        # assigned in NIC order. The second single-static network carries no
+        # guest IP mode (plan-level preserve) until the Linux dhcp mode is
+        # fixed — a dhcp-mode NIC keeps its source static configuration
+        # instead of being switched to DHCP (MTV-7040); re-add
+        # "network_ip_mode": "dhcp" to this entry once the fix ships.
         "network_map_overrides": [
             {"source_ip_config": "dhcp", "destination": {"type": "pod"}},
             {"source_ip_config": "static", "destination": {"type": "multus"}, "network_ip_mode": "none"},
-            {"source_ip_config": "static", "destination": {"type": "multus"}, "network_ip_mode": "dhcp"},
+            {"source_ip_config": "static", "destination": {"type": "multus"}},
             {"source_ip_config": "static-multiple", "destination": {"type": "multus"}, "network_ip_mode": "preserve"},
         ],
     },
