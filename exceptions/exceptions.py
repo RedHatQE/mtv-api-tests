@@ -65,6 +65,45 @@ class MigrationVmUnschedulableError(Exception):
         super().__init__(f"Migrated VM '{vm_name}' is unschedulable on the destination cluster: {scheduler_message}")
 
 
+class MigrationNodeNotReadyError(Exception):
+    """Raised when a destination node hosting an active migration pod becomes NotReady.
+
+    A node hosting a running conversion pod or destination VMI that remains NotReady across
+    consecutive probes stalls the migration indefinitely, so failing fast captures failure
+    evidence immediately instead of waiting for the full plan timeout.
+    """
+
+    def __init__(
+        self,
+        plan_name: str,
+        pod_name: str,
+        node_name: str,
+        ready_status: str,
+        reason: str,
+        message: str,
+    ) -> None:
+        """Initialize MigrationNodeNotReadyError.
+
+        Args:
+            plan_name (str): Name of the MTV Plan whose migration pod is affected.
+            pod_name (str): Name of the active migration pod or destination VMI on the node.
+            node_name (str): Name of the destination Node reporting NotReady.
+            ready_status (str): Node Ready condition status (e.g. ``"False"`` or ``"Unknown"``).
+            reason (str): Node Ready condition reason.
+            message (str): Node Ready condition message.
+        """
+        self.plan_name = plan_name
+        self.pod_name = pod_name
+        self.node_name = node_name
+        self.ready_status = ready_status
+        self.reason = reason
+        self.message = message
+        super().__init__(
+            f"Node '{node_name}' hosting migration pod '{pod_name}' for plan '{plan_name}' "
+            f"is NotReady (status={ready_status}, reason={reason}): {message}"
+        )
+
+
 class SessionTeardownError(Exception):
     pass
 

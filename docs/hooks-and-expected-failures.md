@@ -338,12 +338,13 @@ checks should still run.
             self.__class__.should_check_vms = True
 ```
 
-And the VM step turns that boolean into a skip:
+And `PostMigrationChecksMixin._ensure_vms_migrated()` turns that boolean into a skip for every inherited `test_check_*` method:
 
-```253:255:tests/hooks/test_post_hook_retain_failed_vm.py
-        # Runtime skip needed - decision based on previous test's migration execution result
-        if not self.__class__.should_check_vms:
-            pytest.skip("Skipping VM checks - hook failed before VM migration")
+```python
+def _ensure_vms_migrated(self) -> None:
+    """Skip post-migration checks when a prior hook failed before VM migration."""
+    if not getattr(self.__class__, "should_check_vms", True):
+        pytest.skip("Skipping VM checks - hook failed before VM migration")
 ```
 
 The suite then looks past the high-level migration outcome. It reads each VM's pipeline from the
@@ -445,16 +446,23 @@ That leads to a simple rule set:
 
 ## Pytest And Reporting Behavior
 
-Both hook test classes use the repository's standard incremental class pattern. If an earlier step in
-the class fails unexpectedly, later steps are marked `xfail` instead of running anyway.
+Both hook test classes use the repository's standard incremental class pattern. If a setup or migration step in
+the class fails unexpectedly, later steps (including all `test_check_*` methods) are marked `xfail` instead of running anyway.
+Individual `test_check_*` methods are exempted via `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` so sibling post-migration
+checks still report independently when one check fails.
 
-```160:162:conftest.py
-    # Incremental test support - track failures for class-based tests
-    if "incremental" in item.keywords and rep.when == "call" and rep.failed:
-        item.parent._previousfailed = item
+```python
+# Incremental test support - track failures for class-based tests
+if (
+    "incremental" in item.keywords
+    and rep.when == "call"
+    and rep.failed
+    and not item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
+):
+    item.parent._previousfailed = item
 ```
 
-```224:229:conftest.py
+```python
 def pytest_runtest_setup(item):
     # Incremental test support - xfail if previous test in class failed
     if "incremental" in item.keywords:

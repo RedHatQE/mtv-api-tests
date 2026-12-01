@@ -283,7 +283,7 @@ Every artifact is written with the resolved `CLUSTER_PASSWORD` redacted, and the
 | `storage` | A migration wait times out, or a migrated VM is confirmed unschedulable | the target namespace's PVC and DataVolume listings, the full body of at most 20 non-Bound PVCs (the listing names every claim with its phase), the namespace's events of the last 24 hours oldest first, the body of the storage class under test (the `--tc=storage_class` value the PVC canary also binds on), the PersistentVolumes the bound claims of that class point at, and the `VolumeAttachment` of each of those volumes with driver, node, `attached`, `attachError` and `detachError`. Container logs are collected for two pod selections — every pod whose `spec.volumes` references one of those claims, and the storage driver's pods — as current logs plus, for containers that have restarted at least once, their previous logs. The driver is named by the cluster, never hardcoded: the class's `provisioner` while its claim is Pending (no volume, so no attachment to read), the attachment's `attacher` once it binds. A `kubernetes.io/no-provisioner` class names no driver of its own, so it contributes nothing to the selection: a claim on such a class still gets driver pods when its bound volume has an attachment that names a driver, and the one-line notice appears only when no attachment supplies a name either. Driver pods are collected only when the namespace holds a claim of that class |
 
 The target namespace is read defensively (attribute, transport and parse failures all degrade to no snapshot) and the dump is skipped when the read fails or
-`--skip-data-collector` is set, so collecting evidence can never replace the `MigrationPlanExecError` / `MigrationVmUnschedulableError` the caller is supposed to see.
+`--skip-data-collector` is set, so collecting evidence can never replace the `MigrationPlanExecError` / `MigrationVmUnschedulableError` / `MigrationNodeNotReadyError` the caller is supposed to see.
 
 Deliberately **not** dumped: the storage snapshot for the generic `MigrationPlanExecError`. Expected-failure tests (`tests/plan_lifecycle/`, `TestPostHookRetainFailedVm`, resume-conversion) raise it on
 purpose, so paying for a full storage snapshot there would only slow the suite down. Every failure path is a no-op under `--skip-data-collector`.
@@ -421,6 +421,11 @@ These issues usually show up as setup failures, plan readiness timeouts, or earl
   that lacks memory). `wait_for_migration_complate()` fails fast here with `MigrationVmUnschedulableError` after the destination
   `VirtualMachineInstance` reports `PodScheduled=False`/`Unschedulable` for 3 consecutive 30-second checks, instead of waiting for
   `plan_wait_timeout`. The suite never frees node capacity, so this state does not recover within a run.
+- A destination worker node hosting an active conversion pod or destination VMI for the plan goes `NotReady` (`Ready` condition
+  status `False` or `Unknown`). `wait_for_migration_complate()` inspects only the specific nodes hosting this plan's active pods
+  and VMIs on the 30-second probe cadence (ignoring unrelated cluster nodes), captures failed-plan evidence, and fails fast with
+  `MigrationNodeNotReadyError` once the same `(pod_name, node_name)` stays `NotReady` for 3 consecutive checks (~60–90 seconds);
+  the counter resets if the pod finishes or the node recovers to `Ready=True`.
 - Hook execution fails at `PreHook` or `PostHook`.
 - Warm migration timing is wrong for the environment.
 
@@ -471,7 +476,7 @@ A migration can succeed and the test can still fail later. The post-migration va
 
 So “migration failed” and “test failed” are not always the same thing.
 
-> **Tip:** If the test only fails in `test_check_vms`, the migration itself may already be complete. At that point, spend less time in the initial `Plan` conditions and more time
+> **Tip:** If a test only fails in `test_check_*` methods, the migration itself may already be complete. At that point, spend less time in the initial `Plan` conditions and more time
 > on the migrated VM, its PVCs, its launcher/VMI state, and guest-level checks.
 
 ## Copy-Offload-Specific Checks
@@ -558,9 +563,9 @@ Why this matters:
 - A `PostHook` failure can still leave a migrated VM behind, and that VM is worth inspecting.
 - The real question is often not “did it fail?” but “did it fail at the expected step?”
 
-> **Tip:** In class-based incremental tests, focus on the first real failure. Later tests in the same class may be marked `xfail` because
-> the earlier step already failed. `conftest.py` implements this by recording the first failed `incremental`-marked test and xfail-ing every
-> later test in the same class.
+> **Tip:** In class-based incremental tests, focus on the first real failure. When a setup or migration step fails, later tests in the same class are marked `xfail` because
+> `conftest.py` records the first failed non-`test_check_*` `incremental` step and xfails every later test in the class. Failing `test_check_*` checks are independent
+> (`_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)`) and do not xfail sibling checks.
 
 ## Best Places To Inspect When Migrations Fail
 

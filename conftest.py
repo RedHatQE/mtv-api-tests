@@ -23,6 +23,8 @@ from kubernetes.dynamic.exceptions import ForbiddenError, NotFoundError
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
+
+    from utilities.post_migration import MigratedVmRecordsCache
 from ocp_resources.forklift_controller import ForkliftController
 from ocp_resources.namespace import Namespace
 from ocp_resources.network_attachment_definition import NetworkAttachmentDefinition
@@ -87,6 +89,11 @@ from utilities.naming import (
     resolve_destination_vm_name,
     sanitize_kubernetes_name,
 )
+from utilities.post_migration_checks import (
+    deselect_inapplicable_post_migration_checks,
+    item_originalname,
+    order_post_migration_checks,
+)
 from utilities.provider_inventory import (
     get_missing_source_vms,
     raise_for_missing_source_vms,
@@ -148,6 +155,12 @@ LOGGER = logging.getLogger(__name__)
 BASIC_LOGGER = logging.getLogger("basic")
 _STANDALONE_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
 _CLASS_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
+
+# Post-migration check methods share the "test_check_" prefix and verify independent
+# attributes of already-migrated VMs: a failure in one check must not xfail sibling checks,
+# while failures in setup/migration steps (test_create_*, test_migrate_*, etc.) still xfail
+# every subsequent method in the incremental class.
+_INCREMENTAL_INDEPENDENT_PREFIXES: tuple[str, ...] = ("test_check_",)
 
 # Pytest start
 
@@ -214,7 +227,12 @@ def pytest_runtest_makereport(item, call):
     setattr(item, "rep_" + rep.when, rep)
 
     # Incremental test support - track failures for class-based tests
-    if "incremental" in item.keywords and rep.when == "call" and rep.failed:
+    if (
+        "incremental" in item.keywords
+        and rep.when == "call"
+        and rep.failed
+        and not item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
+    ):
         item.parent._previousfailed = item
 
 
@@ -625,6 +643,7 @@ def pytest_collection_modifyitems(session, config, items):
     #        class TestMyFeature: ...
     # -------------------------------------------------------------------
 
+    source_provider_type: str | None = None
     if not is_dry_run(config):
         providers_json_path = config.getoption("providers_json", default=None)
         providers = load_source_providers(providers_json_path=providers_json_path)
@@ -683,6 +702,13 @@ def pytest_collection_modifyitems(session, config, items):
                 for item in items:
                     if "ipv6" in item.keywords:
                         item.add_marker(ipv6_skip)
+
+    deselect_inapplicable_post_migration_checks(
+        config=config,
+        items=items,
+        source_provider_type=source_provider_type,
+    )
+    order_post_migration_checks(items=items)
 
     # In pool mode the provider is unresolved at collection time; the pool type labels the items.
     provider_label = py_config.get("source_provider") or py_config.get("source_provider_type")
@@ -2316,6 +2342,29 @@ def target_vm_labels(prepared_plan: dict[str, Any], fixture_store: dict[str, Any
 
     LOGGER.info(f"Generated VM labels: {vm_labels}")
     return {"vm_labels": vm_labels}
+
+
+@pytest.fixture(scope="class")
+def migrated_vm_records_cache(
+    class_plan_config: dict[str, Any],
+) -> Generator[MigratedVmRecordsCache, None, None]:
+    """Per-class-parametrization cache for collected migrated VM records.
+
+    Depends on ``class_plan_config`` so pytest creates a fresh dict for each
+    parametrization of a class and clears cached provider VM dicts automatically
+    when that parametrization tears down.
+
+    Args:
+        class_plan_config (dict[str, Any]): Parametrized class plan configuration
+            scoping the cache lifecycle to one parametrization.
+
+    Yields:
+        MigratedVmRecordsCache: Empty per-parametrization cache dict.
+    """
+    _ = class_plan_config
+    cache: MigratedVmRecordsCache = {}
+    yield cache
+    cache.clear()
 
 
 @pytest.fixture(scope="class")

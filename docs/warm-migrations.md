@@ -31,31 +31,32 @@ Example from `tests/tests_config/config.py`:
 In practice, warm tests in this repository also clone the source VM before migration. That makes repeated test runs safer and gives the suite a place to apply warm-specific
 preparation.
 
-## The Five-Step Warm Pattern
+## The Warm Migration Pattern
 
-Warm classes use the same five test methods as cold classes, with one behavioral difference in `test_migrate_vms`: it passes a computed `cut_over` timestamp.
+Warm classes use the same four setup and migration methods as cold classes plus `PostMigrationChecksMixin`, with one behavioral difference in `test_migrate_vms`:
+it passes a computed `cut_over` timestamp.
 
 1. `test_create_storagemap`
 2. `test_create_networkmap`
 3. `test_create_plan`
 4. `test_migrate_vms`
-5. `test_check_vms`
+5. Inherited `test_check_*` methods from `PostMigrationChecksMixin`
 
-The ClusterRole warm classes are the exception to the five-step shape. `TestClusterroleWarmMtvMigration`
-(`tests/warm/test_mtv_warm_clusterrole_migration.py`) stops after `test_migrate_vms` and has no `test_check_vms`, because its subject is the
-ClusterRole binding rather than post-migration VM validation. `TestClusterroleWarmWithSccMigration` keeps the full five steps and does run
-`check_vms()`.
+The ClusterRole warm classes are the exception to the standard shape. `TestClusterroleWarmMtvMigration`
+(`tests/warm/test_mtv_warm_clusterrole_migration.py`) stops after `test_migrate_vms` and does not inherit `PostMigrationChecksMixin`, because its subject is the
+ClusterRole binding rather than post-migration VM validation. `TestClusterroleWarmWithSccMigration` inherits `PostMigrationChecksMixin` and runs the shared `test_check_*`
+validations.
 
 Warm classes that exercise the precopy interval — the standard warm scenarios — also activate the session-scoped `precopy_interval_forkliftcontroller` fixture through
 `@pytest.mark.usefixtures`, which patches the live ForkliftController before any migration starts. The two ClusterRole warm classes
 (`TestClusterroleWarmMtvMigration` and `TestClusterroleWarmWithSccMigration`) request only `cleanup_migrated_vms`, so they run without that patch.
 
-Two warm variants extend the five-step pattern:
+Two warm variants add extra steps before post-migration checks:
 
-- **6-step XFS pattern** in `tests/warm/test_warm_migration_xfs.py` (`TestWarmMigrationXfs`): storagemap -> networkmap -> plan -> migrate -> `test_verify_xfs_version` ->
-  check_vms
-- **6-step copy-offload pattern** in `tests/copyoffload/test_copyoffload_migration.py` (`TestCopyoffloadWarmMigration`): storagemap -> networkmap -> plan -> migrate ->
-  `test_check_xcopy_used` -> check_vms
+- **XFS pattern** in `tests/warm/test_warm_migration_xfs.py` (`TestWarmMigrationXfs`): storagemap -> networkmap -> plan -> migrate -> `test_verify_xfs_version` ->
+  inherited `test_check_*`
+- **Copy-offload pattern** in `tests/copyoffload/test_copyoffload_migration.py` (`TestCopyoffloadWarmMigration`): storagemap -> networkmap -> plan -> migrate ->
+  `test_check_xcopy_used` -> inherited `test_check_*`
 
 ## How Warm Source Preparation Works
 
@@ -154,7 +155,9 @@ execute_migration(
 ```
 
 This gives the warm migration time to accumulate precopy work before the final switchover. On vSphere the status-poll callback also captures Deep Inspection output during
-execution, and `check_vms()` verifies the captured DI results afterwards.
+execution, and `test_check_vsphere_warm_deep_inspection` (`verify_vsphere_warm_deep_inspection()`) verifies the captured DI results afterward. Collection keeps
+`test_check_vsphere_warm_deep_inspection` only when both `plan.get("warm_migration")` is truthy and the test class opts in with `check_warm_deep_inspection = True` (set on
+the 8 warm classes that attach `create_di_capture_callback()`).
 
 Use these tuning rules:
 
@@ -234,8 +237,9 @@ These are the main warm configurations currently defined in `tests/tests_config/
 
 ## What Warm Tests Validate
 
-Warm tests use the standard post-migration validation path in `check_vms()`. That means a warm run is not only checking whether MTV finishes, but also whether the migrated VM
-looks correct afterward.
+Warm tests inherit `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`), which runs each applicable post-migration validation as its own `test_check_*`
+test method against cached `MigratedVmRecord` entries. That means a warm run checks not only whether MTV finishes, but also whether the migrated VM matches expectations
+afterward.
 
 The standard validation path covers:
 
@@ -248,7 +252,8 @@ The standard validation path covers:
 - SSH connectivity when the destination VM is powered on
 - static IP preservation and, for vSphere, NIC name preservation
 - nested-virtualization CPU features when `enable_nested_virtualization` is `False`
-- plan-driven Deep Inspection results for warm vSphere migrations
+- plan-driven Deep Inspection results for warm vSphere migrations on the 8 warm classes that attach `create_di_capture_callback()` and set `check_warm_deep_inspection = True`
+  (both `plan.get("warm_migration", False)` and `check_warm_deep_inspection = True` are required)
 
 For vSphere sources the suite additionally checks snapshot tracking, serial preservation, and boot configuration.
 
@@ -304,7 +309,7 @@ The most feature-rich warm scenario in the repository is `test_warm_migration_co
 },
 ```
 
-This configuration adds several warm-specific checks on top of the baseline `check_vms()` flow:
+This configuration enables several plan-gated `test_check_*` methods on top of the baseline `PostMigrationChecksMixin` checks:
 
 - `preserve_static_ips` triggers static IP validation after cutover
 - `enable_nested_virtualization: False` asserts that nested-virtualization CPU features are disabled
@@ -355,7 +360,7 @@ configured command on the migrated VM and asserts on the output:
 ## Warm Copy-Offload: The Extra Validation Path
 
 The warm copy-offload scenario adds one more validation step after the migration. In `tests/copyoffload/test_copyoffload_migration.py`, `test_check_xcopy_used` runs first to
-prove the accelerated transfer path was used, and `test_check_vms` then runs the standard verification followed by an explicit disk-count check:
+prove the accelerated transfer path was used, followed by the shared `PostMigrationChecksMixin` checks and `test_check_vm_disk_count` (from `_CopyoffloadDiskCountChecksMixin`):
 
 ```4554:4570:tests/copyoffload/test_copyoffload_migration.py
 def test_check_xcopy_used(

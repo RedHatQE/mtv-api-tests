@@ -13,7 +13,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import get_value_from_py_config, populate_vm_ids
 
 
@@ -36,7 +36,7 @@ from utilities.utils import get_value_from_py_config, populate_vm_ids
     ids=["rhel8"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestSanityColdMtvMigration:
+class TestSanityColdMtvMigration(PostMigrationChecksMixin):
     """Cold-migrate a Linux VM to OpenShift and verify it runs with equivalent resources.
 
     Purpose/Regression:
@@ -84,6 +84,7 @@ class TestSanityColdMtvMigration:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    guest_agent_timeout = py_config["tests_params"]["test_sanity_cold_mtv_migration"]["guest_agent_timeout"]
 
     def test_create_storagemap(
         self,
@@ -180,30 +181,6 @@ class TestSanityColdMtvMigration:
             target_namespace=target_namespace,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
@@ -224,7 +201,7 @@ class TestSanityColdMtvMigration:
     ids=["MTV-79"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestColdRemoteOcp:
+class TestColdRemoteOcp(PostMigrationChecksMixin):
     """Cold-migrate Linux and Windows VMs to a separate remote OpenShift cluster (MTV-79).
 
     Purpose/Regression:
@@ -356,28 +333,4 @@ class TestColdRemoteOcp:
             fixture_store=fixture_store,
             plan=self.plan_resource,
             target_namespace=target_namespace,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_ocp_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_ocp_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )

@@ -7,7 +7,7 @@ from ocp_resources.provider import Provider
 from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import config as py_config
 
-from utilities.deep_inspection import DI_RESULTS_KEY, create_di_capture_callback
+from utilities.deep_inspection import create_di_capture_callback
 from utilities.migration_utils import get_cutover_value
 from utilities.mtv_migration import (
     create_plan_resource,
@@ -15,7 +15,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
 
 
 @pytest.mark.vsphere
@@ -43,7 +42,7 @@ if TYPE_CHECKING:
     ids=["comprehensive-warm"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms", "precopy_interval_forkliftcontroller")
-class TestWarmMigrationComprehensive:
+class TestWarmMigrationComprehensive(PostMigrationChecksMixin):
     """Warm-migrate a Windows VM exercising many Plan settings at once and verify each took effect.
 
     Purpose/Regression:
@@ -107,6 +106,8 @@ class TestWarmMigrationComprehensive:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    check_warm_deep_inspection = True
+    guest_agent_timeout = py_config["tests_params"]["test_warm_migration_comprehensive"]["guest_agent_timeout"]
 
     def test_create_storagemap(
         self,
@@ -271,47 +272,4 @@ class TestWarmMigrationComprehensive:
             target_namespace=target_namespace,
             cut_over=get_cutover_value(),
             on_status_poll=di_callback,
-        )
-
-    def test_check_vms(
-        self,
-        fixture_store: dict[str, Any],
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
-        target_vm_labels: dict[str, Any],
-    ) -> None:
-        """Validate migrated VMs with comprehensive features.
-
-        Args:
-            fixture_store: Fixture store for DI result retrieval
-            prepared_plan: The prepared migration plan
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Source provider configuration data
-            source_vms_namespace: Namespace of source VMs
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connections to migrated VMs
-            target_vm_labels: Target VM labels configuration
-
-        Returns:
-            None
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            target_vm_labels=target_vm_labels,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
         )

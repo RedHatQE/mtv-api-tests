@@ -312,119 +312,170 @@ def verify_preserve_mode_dns_data(
                 )
 
 
-def _verify_vm_guest_ip_modes(
-    vm_name: str,
-    source_vm_data: dict[str, Any],
-    destination_vm: dict[str, Any],
+def _verify_vm_guest_ip_mode_for_mode(
+    plan: dict[str, Any],
     network_map_resource: NetworkMap,
+    destination_provider: "OCPProvider",
     source_provider_data: dict[str, Any],
     vm_ssh_connections: SSHConnectionManager,
+    target_mode: str,
+    is_windows: bool,
 ) -> None:
-    """Verify guest IP mode outcomes of one migrated VM.
+    """Verify one guest IP mode across migrated VMs matching the target guest OS.
 
     Args:
-        vm_name (str): Destination VM name.
-        source_vm_data (dict[str, Any]): Source VM data (from prepared_plan).
-        destination_vm (dict[str, Any]): Destination VM data with network_interfaces.
-        network_map_resource (NetworkMap): NetworkMap resource.
-        source_provider_data (dict[str, Any]): Provider configuration from .providers.json.
+        plan (dict[str, Any]): Prepared plan with ``source_vms_data`` and ``_vm_target_namespace``.
+        network_map_resource (NetworkMap): NetworkMap resource resolving source networks to destinations.
+        destination_provider (OCPProvider): Destination provider instance.
+        source_provider_data (dict[str, Any]): Provider configuration from ``.providers.json``.
         vm_ssh_connections (SSHConnectionManager): SSH connections fixture manager.
+        target_mode (str): Guest IP mode to verify (``"none"`` or ``"dhcp"``).
+        is_windows (bool): ``True`` to verify Windows guests, ``False`` for Linux guests.
 
     Raises:
-        ValueError: If a NIC has no map entry, or Windows is asked to verify none-mode.
+        ValueError: If ``target_mode`` is unsupported, Windows is asked to verify none-mode,
+            a NIC has no map entry, or the guest returns no interfaces.
         AssertionError: If a mode-specific expectation fails.
         GuestCommandError: If a guest command fails.
         CommandExecFailed: If the Windows network command fails.
     """
-    is_windows = bool(source_vm_data.get("win_os", False))
+    if target_mode not in ("none", "dhcp"):
+        raise ValueError(f"Unsupported guest IP mode: {target_mode!r}")
+    if target_mode == "none" and is_windows:
+        raise ValueError("none-mode guest IP verification is not implemented for Windows guests")
+
     map_items = network_map_resource.instance.spec.map
-    to_verify: list[tuple[str, Any, dict[str, Any]]] = []
-    for nic in source_vm_data["network_interfaces"]:
-        map_item = _map_item_for_nic(map_items, nic)
-        if map_item.destination.type in ("ignored", "pod"):
+    for vm in plan["virtual_machines"]:
+        source_vm_data = plan["source_vms_data"][vm["name"]]
+        if bool(source_vm_data.get("win_os", False)) != is_windows:
             continue
-        guest_ip_mode = getattr(map_item, "networkIPMode", None)
-        if guest_ip_mode not in ("none", "dhcp"):
+
+        to_verify: list[tuple[Any, dict[str, Any]]] = []
+        for nic in source_vm_data["network_interfaces"]:
+            map_item = _map_item_for_nic(map_items, nic)
+            if map_item.destination.type in ("ignored", "pod"):
+                continue
+            if getattr(map_item, "networkIPMode", None) != target_mode:
+                continue
+            to_verify.append((map_item, nic))
+
+        if not to_verify:
             continue
-        if guest_ip_mode == "none" and is_windows:
-            raise ValueError(
-                f"none-mode guest IP verification is not implemented for Windows guests; "
-                f"VM '{vm_name}' has a NIC on a network mapped with networkIPMode 'none'"
+
+        destination_vm_name = resolve_destination_vm_name(vm)
+        destination_vm = destination_provider.vm_dict(
+            wait_for_guest_agent=bool(vm.get("guest_agent")),
+            name=destination_vm_name,
+            namespace=plan["_vm_target_namespace"],
+        )
+        ssh_username, ssh_password = get_ssh_credentials_from_provider_config(source_provider_data, source_vm_data)
+        ssh_conn = vm_ssh_connections.create(vm_name=destination_vm_name, username=ssh_username, password=ssh_password)
+
+        with ssh_conn:
+            guest_interfaces = _load_guest_interfaces(
+                ssh_conn=ssh_conn,
+                vm_name=destination_vm_name,
+                is_windows=is_windows,
             )
-        to_verify.append((guest_ip_mode, map_item, nic))
+            if guest_interfaces is None:
+                raise ValueError(f"VM '{destination_vm_name}': guest returned no interface configuration")
 
-    if not to_verify:
-        return
-
-    ssh_username, ssh_password = get_ssh_credentials_from_provider_config(source_provider_data, source_vm_data)
-    ssh_conn = vm_ssh_connections.create(vm_name=vm_name, username=ssh_username, password=ssh_password)
-
-    with ssh_conn:
-        guest_interfaces = _load_guest_interfaces(ssh_conn=ssh_conn, vm_name=vm_name, is_windows=is_windows)
-        if guest_interfaces is None:
-            raise ValueError(f"VM '{vm_name}': guest returned no interface configuration")
-
-        for guest_ip_mode, map_item, nic in to_verify:
-            if guest_ip_mode == "none":
-                _verify_none_interface(
-                    vm_name=vm_name,
-                    source_nic=nic,
-                    destination_vm=destination_vm,
-                    guest_interfaces=guest_interfaces,
-                )
-            else:
-                _verify_dhcp_interface(
-                    vm_name=vm_name,
-                    source_nics=[entry_nic for _, item, entry_nic in to_verify if item is map_item],
-                    source_nic=nic,
-                    destination_vm=destination_vm,
-                    guest_interfaces=guest_interfaces,
-                    ssh_conn=ssh_conn,
-                    is_windows=is_windows,
-                )
+            for map_item, nic in to_verify:
+                if target_mode == "none":
+                    _verify_none_interface(
+                        vm_name=destination_vm_name,
+                        source_nic=nic,
+                        destination_vm=destination_vm,
+                        guest_interfaces=guest_interfaces,
+                    )
+                else:
+                    _verify_dhcp_interface(
+                        vm_name=destination_vm_name,
+                        source_nics=[entry_nic for item, entry_nic in to_verify if item is map_item],
+                        source_nic=nic,
+                        destination_vm=destination_vm,
+                        guest_interfaces=guest_interfaces,
+                        ssh_conn=ssh_conn,
+                        is_windows=is_windows,
+                    )
 
 
-def verify_network_ip_modes(
+def verify_linux_none_ip_mode(
     plan: dict[str, Any],
     network_map_resource: NetworkMap,
     destination_provider: "OCPProvider",
     source_provider_data: dict[str, Any],
     vm_ssh_connections: SSHConnectionManager,
 ) -> None:
-    """Verify per-network guest IP mode outcomes on migrated VMs.
-
-    Driven by the map entries (forklift MTV-5674): ``dhcp`` mode — DHCP enabled
-    with source static settings gone; ``none`` mode — interface present with no
-    IPv4 address (Linux guests). ``preserve`` is verified by
-    ``check_static_ip_preservation`` and ignored destinations by ``check_network``.
+    """Verify ``none`` guest IP mode outcomes on migrated Linux VMs.
 
     Args:
-        plan (dict[str, Any]): Prepared plan with source_vms_data and _vm_target_namespace.
+        plan (dict[str, Any]): Prepared plan with ``source_vms_data`` and ``_vm_target_namespace``.
         network_map_resource (NetworkMap): NetworkMap resource resolving source networks to destinations.
         destination_provider (OCPProvider): Destination provider instance.
-        source_provider_data (dict[str, Any]): Provider configuration from .providers.json.
+        source_provider_data (dict[str, Any]): Provider configuration from ``.providers.json``.
         vm_ssh_connections (SSHConnectionManager): SSH connections fixture manager.
-
-    Raises:
-        ValueError: If a NIC has no map entry, the guest is Windows and a NIC is
-            on a none-mode network, or the guest returns no interfaces.
-        AssertionError: If any mode-specific expectation fails.
-        GuestCommandError: If a guest command fails.
-        CommandExecFailed: If the guest network configuration command fails.
     """
-    for vm in plan["virtual_machines"]:
-        destination_vm_name = resolve_destination_vm_name(vm)
-        source_vm_data = plan["source_vms_data"][vm["name"]]
-        destination_vm = destination_provider.vm_dict(
-            wait_for_guest_agent=bool(vm.get("guest_agent")),
-            name=destination_vm_name,
-            namespace=plan["_vm_target_namespace"],
-        )
-        _verify_vm_guest_ip_modes(
-            vm_name=destination_vm_name,
-            source_vm_data=source_vm_data,
-            destination_vm=destination_vm,
-            network_map_resource=network_map_resource,
-            source_provider_data=source_provider_data,
-            vm_ssh_connections=vm_ssh_connections,
-        )
+    _verify_vm_guest_ip_mode_for_mode(
+        plan=plan,
+        network_map_resource=network_map_resource,
+        destination_provider=destination_provider,
+        source_provider_data=source_provider_data,
+        vm_ssh_connections=vm_ssh_connections,
+        target_mode="none",
+        is_windows=False,
+    )
+
+
+def verify_linux_dhcp_ip_mode(
+    plan: dict[str, Any],
+    network_map_resource: NetworkMap,
+    destination_provider: "OCPProvider",
+    source_provider_data: dict[str, Any],
+    vm_ssh_connections: SSHConnectionManager,
+) -> None:
+    """Verify ``dhcp`` guest IP mode outcomes on migrated Linux VMs.
+
+    Args:
+        plan (dict[str, Any]): Prepared plan with ``source_vms_data`` and ``_vm_target_namespace``.
+        network_map_resource (NetworkMap): NetworkMap resource resolving source networks to destinations.
+        destination_provider (OCPProvider): Destination provider instance.
+        source_provider_data (dict[str, Any]): Provider configuration from ``.providers.json``.
+        vm_ssh_connections (SSHConnectionManager): SSH connections fixture manager.
+    """
+    _verify_vm_guest_ip_mode_for_mode(
+        plan=plan,
+        network_map_resource=network_map_resource,
+        destination_provider=destination_provider,
+        source_provider_data=source_provider_data,
+        vm_ssh_connections=vm_ssh_connections,
+        target_mode="dhcp",
+        is_windows=False,
+    )
+
+
+def verify_windows_dhcp_ip_mode(
+    plan: dict[str, Any],
+    network_map_resource: NetworkMap,
+    destination_provider: "OCPProvider",
+    source_provider_data: dict[str, Any],
+    vm_ssh_connections: SSHConnectionManager,
+) -> None:
+    """Verify ``dhcp`` guest IP mode outcomes on migrated Windows VMs.
+
+    Args:
+        plan (dict[str, Any]): Prepared plan with ``source_vms_data`` and ``_vm_target_namespace``.
+        network_map_resource (NetworkMap): NetworkMap resource resolving source networks to destinations.
+        destination_provider (OCPProvider): Destination provider instance.
+        source_provider_data (dict[str, Any]): Provider configuration from ``.providers.json``.
+        vm_ssh_connections (SSHConnectionManager): SSH connections fixture manager.
+    """
+    _verify_vm_guest_ip_mode_for_mode(
+        plan=plan,
+        network_map_resource=network_map_resource,
+        destination_provider=destination_provider,
+        source_provider_data=source_provider_data,
+        vm_ssh_connections=vm_ssh_connections,
+        target_mode="dhcp",
+        is_windows=True,
+    )

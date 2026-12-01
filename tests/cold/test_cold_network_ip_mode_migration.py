@@ -9,9 +9,9 @@ from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import config as py_config
 
 from utilities.guest_ip_mode import (
-    verify_network_ip_modes,
     verify_network_map_network_ip_mode,
     verify_preserve_mode_dns_data,
+    verify_windows_dhcp_ip_mode,
 )
 from utilities.mtv_migration import (
     create_plan_resource,
@@ -19,7 +19,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids, resolve_network_map_overrides
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     ids=["network-ip-mode-win2019"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestColdNetworkIpModeMigration:
+class TestColdNetworkIpModeMigration(PostMigrationChecksMixin):
     """Cold-migrate a multi-NIC Windows VM with per-network guest IP configuration.
 
     Purpose/Regression:
@@ -267,41 +267,24 @@ class TestColdNetworkIpModeMigration:
             target_namespace=target_namespace,
         )
 
-    def test_check_vms(
+    def test_check_windows_dhcp_ip_mode(
         self,
         prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
         source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
         vm_ssh_connections: SSHConnectionManager,
     ) -> None:
-        """Validate migrated VMs and per-network guest IP mode outcomes.
+        """Verify DHCP guest IP mode outcomes on migrated Windows VMs.
 
         Args:
-            prepared_plan: The prepared migration plan
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Source provider configuration data
-            source_vms_namespace: Namespace of source VMs
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connections to migrated VMs
+            prepared_plan: The prepared migration plan.
+            destination_provider: Destination provider instance.
+            source_provider_data: Source provider configuration data.
+            vm_ssh_connections: SSH connections to migrated VMs.
         """
-        check_vms(
+        verify_windows_dhcp_ip_mode(
             plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.__class__.network_map,
-            storage_map_resource=self.__class__.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_network_ip_modes(
-            plan=prepared_plan,
-            network_map_resource=self.__class__.network_map,
+            network_map_resource=self.network_map,
             destination_provider=destination_provider,
             source_provider_data=source_provider_data,
             vm_ssh_connections=vm_ssh_connections,

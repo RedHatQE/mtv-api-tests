@@ -5,7 +5,7 @@ import ipaddress
 import json
 from pathlib import PureWindowsPath
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import requests
 from ocp_resources.provider import Provider
@@ -264,6 +264,8 @@ def _ps_prop(obj: GenericComplexObject, name: str) -> Any:
 
 class HyperVProvider(BaseProvider):
     """Microsoft Hyper-V provider using PowerShell Remoting Protocol (PSRP)."""
+
+    SUPPORTS_STATIC_IP_CHECK: ClassVar[bool] = True
 
     @staticmethod
     def _normalize_mac(mac: str) -> str:

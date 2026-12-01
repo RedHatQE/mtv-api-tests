@@ -14,7 +14,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
 
 
 @pytest.mark.tier0
@@ -40,7 +39,7 @@ if TYPE_CHECKING:
     ids=["ova-cold"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestOvaColdMigration:
+class TestOvaColdMigration(PostMigrationChecksMixin):
     """Cold-migrate a VM imported from an OVA file and verify it runs on the destination with the configured labels and affinity.
 
     Purpose/Regression:
@@ -176,29 +175,4 @@ class TestOvaColdMigration:
             fixture_store=fixture_store,
             plan=self.plan_resource,
             target_namespace=target_namespace,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-        target_vm_labels: dict[str, Any],
-    ) -> None:
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            target_vm_labels=target_vm_labels,
         )
