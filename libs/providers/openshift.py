@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from time import sleep
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import humanfriendly
 from kubernetes.client.exceptions import ApiException
@@ -69,6 +69,13 @@ def _wait_for_printable_status(
 
 
 class OCPProvider(BaseProvider):
+    EXCLUDED_POST_MIGRATION_CHECKS: ClassVar[frozenset[str]] = frozenset({
+        "test_check_multus_network_name_form",
+        "test_check_network",
+        "test_check_cpu_features",
+        "test_check_windows_vbs_status",
+    })
+
     def __init__(self, ocp_resource: Provider | None = None, **kwargs: Any) -> None:
         super().__init__(ocp_resource=ocp_resource, **kwargs)
         self.type = Provider.ProviderType.OPENSHIFT
@@ -366,162 +373,166 @@ class OCPProvider(BaseProvider):
 
         self.start_vm(cnv_vm)
 
-        # start_vm() waits for status.ready, which turns true while printableStatus is still
-        # 'Starting' (Ready: GuestNotRunning on a VM that has not booted yet), so the running
-        # verdict needs its own bounded wait instead of a single sample.
-        running_status = _wait_for_printable_status(
-            cnv_vm=cnv_vm,
-            statuses=(cnv_vm.Status.RUNNING,),
-            timeout=_VM_RUNNING_TIMEOUT_SECONDS,
-        )
-        if running_status != cnv_vm.Status.RUNNING:
-            conditions: list[dict[str, Any]] = cnv_vm.instance.status.get("conditions", [])
-            condition_details = "; ".join(
-                f"{c['type']}: {c.get('reason', '')} - {c.get('message', '')}" for c in conditions
-            )
-            raise ValueError(
-                f"VM '{cnv_vm_name}' in namespace '{cnv_vm_namespace}' did not reach status "
-                f"'{cnv_vm.Status.RUNNING}' within {_VM_RUNNING_TIMEOUT_SECONDS}s. "
-                f"Last status: '{running_status}'. Conditions: {condition_details}"
-            )
-
-        if result_vm_info["power_state"] is None:
-            # The pre-start read never resolved; the confirmed Running state is the truth now, and
-            # leaving it unset would make the restore path below stop a VM that just booted.
-            result_vm_info["power_state"] = "on"
-
-        # True guest agent is reporting all ok
-        result_vm_info["guest_agent_running"] = (
-            self.wait_for_cnv_vm_guest_agent(vm_dict=result_vm_info, timeout=guest_agent_timeout)
-            if wait_for_guest_agent
-            else False
-        )
-
-        def _all_interfaces_named() -> bool:
-            """Return whether the current VMI interfaces are ready.
-
-            Returns:
-                bool: True when each interface has a non-empty
-                    ``interfaceName`` value.
-            """
-            interfaces = cnv_vm.vmi.interfaces
-            if not interfaces:
-                return False
-            return all(iface.get("interfaceName") for iface in interfaces)
-
-        if result_vm_info["guest_agent_running"]:
-            try:
-                for sample in TimeoutSampler(
-                    wait_timeout=60,
-                    sleep=5,
-                    func=_all_interfaces_named,
-                ):
-                    if sample:
-                        break
-            except TimeoutExpiredError:
-                LOGGER.warning(f"Guest agent on VM {cnv_vm_name} did not report interfaceName for all NICs within 60s")
-
-        # Node name - where the VM is scheduled (collected after VM start)
         try:
-            result_vm_info["node_name"] = cnv_vm.vmi.instance.status.nodeName
-        except (AttributeError, NotFoundError):
-            LOGGER.debug("Could not retrieve node name for VM %s", cnv_vm_name)
-            result_vm_info["node_name"] = None
-
-        for interface in cnv_vm.vmi.interfaces:
-            matching_networks = [
-                network for network in cnv_vm.vmi.instance.spec.networks if network.name == interface.name
-            ]
-
-            if not matching_networks:
-                LOGGER.debug(
-                    f"No network found for interface {interface.name} - skipping (likely loopback or system interface)"
+            # start_vm() waits for status.ready, which turns true while printableStatus is still
+            # 'Starting' (Ready: GuestNotRunning on a VM that has not booted yet), so the running
+            # verdict needs its own bounded wait instead of a single sample.
+            running_status = _wait_for_printable_status(
+                cnv_vm=cnv_vm,
+                statuses=(cnv_vm.Status.RUNNING,),
+                timeout=_VM_RUNNING_TIMEOUT_SECONDS,
+            )
+            if running_status != cnv_vm.Status.RUNNING:
+                conditions: list[dict[str, Any]] = cnv_vm.instance.status.get("conditions", [])
+                condition_details = "; ".join(
+                    f"{c['type']}: {c.get('reason', '')} - {c.get('message', '')}" for c in conditions
                 )
-                continue
+                raise ValueError(
+                    f"VM '{cnv_vm_name}' in namespace '{cnv_vm_namespace}' did not reach status "
+                    f"'{cnv_vm.Status.RUNNING}' within {_VM_RUNNING_TIMEOUT_SECONDS}s. "
+                    f"Last status: '{running_status}'. Conditions: {condition_details}"
+                )
 
-            network = matching_networks[0]
-            mac_addr = interface["mac"]
-            result_vm_info["network_interfaces"].append({
-                "name": interface.name,
-                "macAddress": mac_addr,
-                "ip": self.get_ip_by_mac_address(mac_address=mac_addr, vm=cnv_vm) if not _source else "",
-                # networkName is "<ns>/<nad>" or just "<nad>" when the NAD is in the VM's namespace
-                "network": "pod" if network.get("pod", False) else network["multus"]["networkName"].split("/")[-1],
-                "guest_interface_name": interface.get("interfaceName") or "",
-            })
+            if result_vm_info["power_state"] is None:
+                # The pre-start read never resolved; the confirmed Running state is the truth now, and
+                # leaving it unset would make the restore path below stop a VM that just booted.
+                result_vm_info["power_state"] = "on"
 
-        # Serial is the source disk UUID prefix set by forklift, keyed by volume name.
-        serials_by_name = {}
-        for disk in cnv_vm.vmi.instance.spec.domain.devices.disks:
-            serial = disk.get("serial")
-            if serial is not None and not isinstance(serial, str):
-                raise ValueError(f"Malformed serial on destination disk '{disk.name}': {serial!r}")
-            serials_by_name[disk.name] = serial or ""
+            # True guest agent is reporting all ok
+            result_vm_info["guest_agent_running"] = (
+                self.wait_for_cnv_vm_guest_agent(vm_dict=result_vm_info, timeout=guest_agent_timeout)
+                if wait_for_guest_agent
+                else False
+            )
 
-        disk_idx = 0
-        for volume in cnv_vm.vmi.instance.spec.volumes:
-            if not _source:
-                name = volume.persistentVolumeClaim.claimName
-            else:
-                if volume.name in ("cloudinitdisk", "cloudInitNoCloud", "cloudinit"):
+            def _all_interfaces_named() -> bool:
+                """Return whether the current VMI interfaces are ready.
+
+                Returns:
+                    bool: True when each interface has a non-empty
+                        ``interfaceName`` value.
+                """
+                interfaces = cnv_vm.vmi.interfaces
+                if not interfaces:
+                    return False
+                return all(iface.get("interfaceName") for iface in interfaces)
+
+            if result_vm_info["guest_agent_running"]:
+                try:
+                    for sample in TimeoutSampler(
+                        wait_timeout=60,
+                        sleep=5,
+                        func=_all_interfaces_named,
+                    ):
+                        if sample:
+                            break
+                except TimeoutExpiredError:
+                    LOGGER.warning(
+                        f"Guest agent on VM {cnv_vm_name} did not report interfaceName for all NICs within 60s"
+                    )
+
+            # Node name - where the VM is scheduled (collected after VM start)
+            try:
+                result_vm_info["node_name"] = cnv_vm.vmi.instance.status.nodeName
+            except (AttributeError, NotFoundError):
+                LOGGER.debug("Could not retrieve node name for VM %s", cnv_vm_name)
+                result_vm_info["node_name"] = None
+
+            for interface in cnv_vm.vmi.interfaces:
+                matching_networks = [
+                    network for network in cnv_vm.vmi.instance.spec.networks if network.name == interface.name
+                ]
+
+                if not matching_networks:
+                    LOGGER.debug(
+                        f"No network found for interface {interface.name} - skipping "
+                        "(likely loopback or system interface)"
+                    )
                     continue
 
-                name = volume.dataVolume.name
+                network = matching_networks[0]
+                mac_addr = interface["mac"]
+                result_vm_info["network_interfaces"].append({
+                    "name": interface.name,
+                    "macAddress": mac_addr,
+                    "ip": self.get_ip_by_mac_address(mac_address=mac_addr, vm=cnv_vm) if not _source else "",
+                    # networkName is "<ns>/<nad>" or just "<nad>" when the NAD is in the VM's namespace
+                    "network": "pod" if network.get("pod", False) else network["multus"]["networkName"].split("/")[-1],
+                    "guest_interface_name": interface.get("interfaceName") or "",
+                })
 
-            _pvc = PersistentVolumeClaim(
-                namespace=cnv_vm.namespace,
-                name=name,
-                client=dynamic_client,
+            # Serial is the source disk UUID prefix set by forklift, keyed by volume name.
+            serials_by_name = {}
+            for disk in cnv_vm.vmi.instance.spec.domain.devices.disks:
+                serial = disk.get("serial")
+                if serial is not None and not isinstance(serial, str):
+                    raise ValueError(f"Malformed serial on destination disk '{disk.name}': {serial!r}")
+                serials_by_name[disk.name] = serial or ""
+
+            disk_idx = 0
+            for volume in cnv_vm.vmi.instance.spec.volumes:
+                if not _source:
+                    name = volume.persistentVolumeClaim.claimName
+                else:
+                    if volume.name in ("cloudinitdisk", "cloudInitNoCloud", "cloudinit"):
+                        continue
+
+                    name = volume.dataVolume.name
+
+                _pvc = PersistentVolumeClaim(
+                    namespace=cnv_vm.namespace,
+                    name=name,
+                    client=dynamic_client,
+                )
+                volume_mode = _pvc.instance.spec.get("volumeMode")
+                if volume_mode is None:
+                    # Kubernetes defaults volumeMode to Filesystem when unset
+                    volume_mode = "Filesystem"
+                elif volume_mode not in ("Block", "Filesystem"):
+                    raise ValueError(f"Unsupported volumeMode '{volume_mode}' on PVC '{_pvc.name}'")
+                result_vm_info["disks"].append({
+                    "name": _pvc.name,
+                    "size_in_kb": int(
+                        humanfriendly.parse_size(_pvc.instance.spec.resources.requests.storage, binary=True) / 1024
+                    ),
+                    "storage": {
+                        "name": _pvc.instance.spec.storageClassName,
+                        "access_mode": _pvc.instance.spec.accessModes,
+                    },
+                    "device_key": _pvc.name,  # PVC name as unique identifier
+                    "unit_number": disk_idx,  # Order in volumes list (excluding cloud-init)
+                    # Empty when absent — never matches a source disk UUID prefix
+                    "serial": serials_by_name.get(volume.name, ""),
+                    "volume_mode": volume_mode,
+                })
+                disk_idx += 1
+
+            result_vm_info["cpu"]["num_cores"] = cnv_vm.vmi.instance.spec.domain.cpu.cores
+            result_vm_info["cpu"]["num_sockets"] = cnv_vm.vmi.instance.spec.domain.cpu.sockets
+            # KubeVirt leaves threads unset when 1; default only a truly absent field so a
+            # malformed VMI value fails here instead of breaking the instance-type check math.
+            vmi_cpu_threads = cnv_vm.vmi.instance.spec.domain.cpu.get("threads")
+            if vmi_cpu_threads is None:
+                vmi_cpu_threads = 1
+            elif not isinstance(vmi_cpu_threads, int) or vmi_cpu_threads < 1:
+                raise ValueError(f"Malformed cpu.threads on VMI of VM '{result_vm_info['name']}': {vmi_cpu_threads!r}")
+            result_vm_info["cpu"]["num_threads"] = vmi_cpu_threads
+            # CPU features are read from the VM template spec (not VMI) because features are configured at template level.
+            template_cpu: dict[str, Any] = cnv_vm.instance.spec.template.spec.domain.get("cpu", {})
+            result_vm_info["cpu"]["features"] = list(template_cpu.get("features", []))
+
+            result_vm_info["memory_in_mb"] = int(
+                humanfriendly.parse_size(
+                    cnv_vm.vmi.instance.spec.domain.memory.guest,
+                    binary=True,
+                )
+                / 1024
+                / 1024
             )
-            volume_mode = _pvc.instance.spec.get("volumeMode")
-            if volume_mode is None:
-                # Kubernetes defaults volumeMode to Filesystem when unset
-                volume_mode = "Filesystem"
-            elif volume_mode not in ("Block", "Filesystem"):
-                raise ValueError(f"Unsupported volumeMode '{volume_mode}' on PVC '{_pvc.name}'")
-            result_vm_info["disks"].append({
-                "name": _pvc.name,
-                "size_in_kb": int(
-                    humanfriendly.parse_size(_pvc.instance.spec.resources.requests.storage, binary=True) / 1024
-                ),
-                "storage": {
-                    "name": _pvc.instance.spec.storageClassName,
-                    "access_mode": _pvc.instance.spec.accessModes,
-                },
-                "device_key": _pvc.name,  # PVC name as unique identifier
-                "unit_number": disk_idx,  # Order in volumes list (excluding cloud-init)
-                # Empty when absent — never matches a source disk UUID prefix
-                "serial": serials_by_name.get(volume.name, ""),
-                "volume_mode": volume_mode,
-            })
-            disk_idx += 1
-
-        result_vm_info["cpu"]["num_cores"] = cnv_vm.vmi.instance.spec.domain.cpu.cores
-        result_vm_info["cpu"]["num_sockets"] = cnv_vm.vmi.instance.spec.domain.cpu.sockets
-        # KubeVirt leaves threads unset when 1; default only a truly absent field so a
-        # malformed VMI value fails here instead of breaking the instance-type check math.
-        vmi_cpu_threads = cnv_vm.vmi.instance.spec.domain.cpu.get("threads")
-        if vmi_cpu_threads is None:
-            vmi_cpu_threads = 1
-        elif not isinstance(vmi_cpu_threads, int) or vmi_cpu_threads < 1:
-            raise ValueError(f"Malformed cpu.threads on VMI of VM '{result_vm_info['name']}': {vmi_cpu_threads!r}")
-        result_vm_info["cpu"]["num_threads"] = vmi_cpu_threads
-        # CPU features are read from the VM template spec (not VMI) because features are configured at template level.
-        template_cpu: dict[str, Any] = cnv_vm.instance.spec.template.spec.domain.get("cpu", {})
-        result_vm_info["cpu"]["features"] = list(template_cpu.get("features", []))
-
-        result_vm_info["memory_in_mb"] = int(
-            humanfriendly.parse_size(
-                cnv_vm.vmi.instance.spec.domain.memory.guest,
-                binary=True,
-            )
-            / 1024
-            / 1024
-        )
-
-        if result_vm_info["power_state"] == "off":
-            self.log.info("Restoring VM Power State (turning off)")
-            self.stop_vm(cnv_vm)
+        finally:
+            if result_vm_info["power_state"] == "off":
+                self.log.info("Restoring VM Power State (turning off)")
+                self.stop_vm(cnv_vm)
 
         result_vm_info["snapshots_data"] = None
 

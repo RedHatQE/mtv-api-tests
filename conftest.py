@@ -23,6 +23,8 @@ from kubernetes.dynamic.exceptions import ForbiddenError, NotFoundError
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
+
+    from utilities.post_migration import MigratedVmRecordsCache
 from ocp_resources.forklift_controller import ForkliftController
 from ocp_resources.namespace import Namespace
 from ocp_resources.network_attachment_definition import NetworkAttachmentDefinition
@@ -68,7 +70,7 @@ from utilities.copyoffload_migration import (
 from utilities.data_collector import configure_data_collector_path
 from utilities.debug import remote_debugger_enabled, remote_post_mortem
 from utilities.hooks import create_hook_if_configured
-from utilities.logger import separator, setup_logging
+from utilities.logger import register_redacted_secrets, separator, setup_logging
 from utilities.mtv_migration import get_vm_suffix, resolve_pvc_name_template
 from utilities.must_gather import (
     collect_class_must_gather,
@@ -87,6 +89,11 @@ from utilities.naming import (
     resolve_destination_vm_name,
     sanitize_kubernetes_name,
 )
+from utilities.post_migration_checks import (
+    deselect_inapplicable_post_migration_checks,
+    item_originalname,
+    order_post_migration_checks,
+)
 from utilities.provider_inventory import (
     get_missing_source_vms,
     raise_for_missing_source_vms,
@@ -96,11 +103,14 @@ from utilities.provider_inventory import (
 )
 from utilities.provider_latency import select_provider_from_pool, store_provider_selection
 from utilities.pytest_utils import (
+    collect_configured_secrets,
     collect_created_resources,
     enrich_junit_xml,
     is_dry_run,
     prepare_base_path,
     resolve_item_plan_config,
+    sanitize_junit_xml,
+    sanitize_test_report,
     session_teardown,
     setup_ai_analysis,
 )
@@ -145,6 +155,12 @@ LOGGER = logging.getLogger(__name__)
 BASIC_LOGGER = logging.getLogger("basic")
 _STANDALONE_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
 _CLASS_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
+
+# Post-migration check methods share the "test_check_" prefix and verify independent
+# attributes of already-migrated VMs: a failure in one check must not xfail sibling checks,
+# while failures in setup/migration steps (test_create_*, test_migrate_*, etc.) still xfail
+# every subsequent method in the incremental class.
+_INCREMENTAL_INDEPENDENT_PREFIXES: tuple[str, ...] = ("test_check_",)
 
 # Pytest start
 
@@ -204,14 +220,31 @@ def pytest_runtest_makereport(item, call):
     # execute all other hooks to obtain the report object
     outcome = yield
     rep = outcome.get_result()
+    sanitize_test_report(report=rep)
 
     # set a report attribute for each phase of a call, which can
     # be "setup", "call", "teardown"
     setattr(item, "rep_" + rep.when, rep)
 
     # Incremental test support - track failures for class-based tests
-    if "incremental" in item.keywords and rep.when == "call" and rep.failed:
+    if (
+        "incremental" in item.keywords
+        and rep.when == "call"
+        and rep.failed
+        and not item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
+    ):
         item.parent._previousfailed = item
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    """Redact credentials from failed collection reports before reporting plugins consume them.
+
+    Args:
+        report (pytest.CollectReport): Collection report produced by pytest.
+    """
+    if report.failed:
+        sanitize_test_report(report=report)
 
 
 @pytest.fixture(scope="session")
@@ -352,6 +385,7 @@ def pytest_sessionstart(session):
     if session.config.getoption("openshift_python_wrapper_log_debug"):
         os.environ["OPENSHIFT_PYTHON_WRAPPER_LOG_LEVEL"] = "DEBUG"
 
+    register_redacted_secrets(collect_configured_secrets(config=session.config))
     session.config.option.log_listener = setup_logging(
         log_file=tests_log_file,
         log_level=_log_level,
@@ -526,6 +560,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> Generator[
             reporter = session.config.pluginmanager.get_plugin("terminalreporter")
             reporter.summary_stats()
         finally:
+            sanitize_junit_xml(session=session)
             if session.config.getoption("analyze_with_ai"):
                 if exitstatus == 0:
                     LOGGER.info(f"No test failures (exit code {exitstatus}), skipping AI analysis")
@@ -608,6 +643,7 @@ def pytest_collection_modifyitems(session, config, items):
     #        class TestMyFeature: ...
     # -------------------------------------------------------------------
 
+    source_provider_type: str | None = None
     if not is_dry_run(config):
         providers_json_path = config.getoption("providers_json", default=None)
         providers = load_source_providers(providers_json_path=providers_json_path)
@@ -666,6 +702,13 @@ def pytest_collection_modifyitems(session, config, items):
                 for item in items:
                     if "ipv6" in item.keywords:
                         item.add_marker(ipv6_skip)
+
+    deselect_inapplicable_post_migration_checks(
+        config=config,
+        items=items,
+        source_provider_type=source_provider_type,
+    )
+    order_post_migration_checks(items=items)
 
     # In pool mode the provider is unresolved at collection time; the pool type labels the items.
     provider_label = py_config.get("source_provider") or py_config.get("source_provider_type")
@@ -1217,6 +1260,13 @@ def source_provider_data(
 
     _source_provider = source_providers[requested_provider]
     fixture_store["source_provider_data"] = _source_provider
+    register_redacted_secrets(
+        collect_configured_secrets(
+            config=request.config,
+            source_provider_data=_source_provider,
+            source_providers=source_providers,
+        )
+    )
     return _source_provider
 
 
@@ -2292,6 +2342,29 @@ def target_vm_labels(prepared_plan: dict[str, Any], fixture_store: dict[str, Any
 
     LOGGER.info(f"Generated VM labels: {vm_labels}")
     return {"vm_labels": vm_labels}
+
+
+@pytest.fixture(scope="class")
+def migrated_vm_records_cache(
+    class_plan_config: dict[str, Any],
+) -> Generator[MigratedVmRecordsCache, None, None]:
+    """Per-class-parametrization cache for collected migrated VM records.
+
+    Depends on ``class_plan_config`` so pytest creates a fresh dict for each
+    parametrization of a class and clears cached provider VM dicts automatically
+    when that parametrization tears down.
+
+    Args:
+        class_plan_config (dict[str, Any]): Parametrized class plan configuration
+            scoping the cache lifecycle to one parametrization.
+
+    Yields:
+        MigratedVmRecordsCache: Empty per-parametrization cache dict.
+    """
+    _ = class_plan_config
+    cache: MigratedVmRecordsCache = {}
+    yield cache
+    cache.clear()
 
 
 @pytest.fixture(scope="class")

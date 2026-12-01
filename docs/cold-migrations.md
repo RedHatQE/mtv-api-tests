@@ -106,13 +106,13 @@ validation:
 
 ## The Standard Flow
 
-`TestSanityColdMtvMigration` in `tests/cold/test_mtv_cold_migration.py` is the reference cold class. It has exactly five test methods:
+`TestSanityColdMtvMigration` in `tests/cold/test_mtv_cold_migration.py` is the reference cold class. It defines four setup and migration methods and inherits post-migration checks from `PostMigrationChecksMixin`:
 
 1. `test_create_storagemap` creates the `StorageMap`.
 2. `test_create_networkmap` creates the `NetworkMap`.
 3. `test_create_plan` creates the `Plan`.
 4. `test_migrate_vms` creates the `Migration` CR and waits for completion.
-5. `test_check_vms` validates the migrated VM.
+5. Inherited `test_check_*` methods validate the migrated VM attribute by attribute.
 
 The class is marked `@pytest.mark.incremental`, so later stages only make sense after earlier ones succeed. It also uses `cleanup_migrated_vms`, which removes migrated VMs after
 the class finishes unless `--skip-teardown` is passed:
@@ -164,16 +164,16 @@ fixture: it takes `destination_ocp_provider` instead of `destination_provider`, 
 
 Other cold classes extend the pattern with extra verification steps. The patterns used for cold coverage include:
 
-- **6-step XFS pattern** in `tests/cold/test_cold_migration_xfs.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_xfs_version` -> check_vms
-- **6-step root-disk selection pattern** in `tests/cold/test_cold_migration_root_disk.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_selected_root_os` -> check_vms
-- **6-step LUKS pattern** in `tests/luks/test_luks_cold_migration.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_luks_encryption` -> check_vms
-- **6-step exclude-disks pattern** in `tests/cold/test_cold_migration_exclude_disks.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_excluded_disks`
-  -> check_vms. The Plan excludes individual source disks by bus address (`spec.vms[].excludeDisks`); the verify step confirms the migrated VM has exactly the
+- **XFS pattern** in `tests/cold/test_cold_migration_xfs.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_xfs_version` -> inherited `test_check_*`
+- **Root-disk selection pattern** in `tests/cold/test_cold_migration_root_disk.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_selected_root_os` -> inherited `test_check_*`
+- **LUKS pattern** in `tests/luks/test_luks_cold_migration.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_luks_encryption` -> inherited `test_check_*`
+- **Exclude-disks pattern** in `tests/cold/test_cold_migration_exclude_disks.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_excluded_disks`
+  -> inherited `test_check_*`. The Plan excludes individual source disks by bus address (`spec.vms[].excludeDisks`); the verify step confirms the migrated VM has exactly the
   non-excluded disks attached and no PVC exists for the excluded ones in the dedicated VM namespace.
-- **6-step shared-disk pattern (Linux)** in `tests/shared_disk/test_shared_disk_rhel_migration.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_shared_disk_data`
-  -> check_vms
-- **7-step shared-disk pattern (Windows)** in `tests/shared_disk/test_shared_disk_windows_migration.py`: `test_label_shared_disk` -> storagemap -> networkmap -> plan -> migrate
-  -> `test_verify_shared_disk_data` -> check_vms
+- **Shared-disk pattern (Linux)** in `tests/shared_disk/test_shared_disk_rhel_migration.py`: storagemap -> networkmap -> plan -> migrate -> `test_verify_shared_disk_data`
+  -> inherited `test_check_*`
+- **Shared-disk pattern (Windows)** in `tests/shared_disk/test_shared_disk_windows_migration.py`: `test_label_shared_disk` -> storagemap -> networkmap -> plan -> migrate
+  -> `test_verify_shared_disk_data` -> inherited `test_check_*`
 - **4-step plan-readiness pattern** in `tests/cold/test_ca_crt_migration.py`: `test_verify_ca_crt_secret` -> storagemap -> networkmap -> plan. No migration is executed.
 - **3-step plan-readiness pattern** in `tests/cold/test_dual_nic_cold_migration.py`: storagemap -> networkmap -> plan. Plan readiness alone proves the per-NIC NetworkMap is
   accepted.
@@ -408,10 +408,9 @@ instead of at `plan_wait_timeout`.
 
 ## 5. Validate The Migrated VM
 
-The post-migration phase is much more than "the VM exists." The `check_vms()` helper fetches both the source VM and the destination VM, runs a series of validations, accumulates
-any mismatches per VM, and fails at the end if anything is wrong.
+The post-migration phase is much more than "the VM exists." `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`) calls `collect_migrated_vm_records()` once per plan to fetch source and destination VM dictionaries into cached `MigratedVmRecord` objects, then runs each applicable `verify_*` validator from `utilities/post_migration.py` as its own `test_check_*` test method. Because `_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` exempts check failures from xfailing sibling checks, every failed attribute reports independently.
 
-In the standard cold flow, it checks:
+In the standard cold flow, applicable checks cover:
 
 - Power state
 - CPU
@@ -419,7 +418,7 @@ In the standard cold flow, it checks:
 - Network mapping
 - Storage class and disk mapping
 
-When the plan config asks for more, it can also check:
+When the plan config asks for more, `pytest_collection_modifyitems` also keeps checks for:
 
 - PVC names
 - Guest-agent availability
@@ -428,16 +427,16 @@ When the plan config asks for more, it can also check:
 - Target node placement
 - Target labels
 - Affinity rules
-- Nested-virtualization CPU features, when `enable_nested_virtualization` is `False`
+- Nested-virtualization CPU features and Windows VBS status, when `enable_nested_virtualization` is `False`
 
-Some checks are provider-specific:
+Provider-scoped checks are deselected at collection time when they do not match the configured source provider:
 
-- `check_ssl_configuration()` runs for vSphere, RHV, and OpenStack sources.
-- Snapshot comparison, serial preservation, boot configuration, and disconnected-NIC state are used for VMware-backed migrations.
-- False power-off validation is used for RHV-backed migrations.
-- Static IP preservation runs for vSphere and Hyper-V sources. Inside the check, Windows guests are inspected with `ipconfig /all` and Linux guests with `nmcli device show`.
+- `test_check_provider_ssl` (`verify_provider_ssl_configuration()`) runs for vSphere, RHV, and OpenStack sources.
+- `test_check_vsphere_*` checks (snapshots, SMBIOS serial preservation, disk serials, boot configuration, NIC name preservation, disconnected-NIC state) run for vSphere migrations.
+- `test_check_rhv_false_vm_power_off` runs for RHV migrations.
+- `test_check_static_ip_preservation` runs for vSphere and Hyper-V sources. Inside the check, Windows guests are inspected with `ipconfig /all` and Linux guests with `nmcli device show`.
 
-The default invocation passes `vm_ssh_connections` but not `plan_resource`, so the plan-driven Deep Inspection verification block is skipped unless a test opts in.
+`test_check_vsphere_warm_deep_inspection` requires both `plan.get("warm_migration")` and `check_warm_deep_inspection = True` on the test class (opt-in on the 8 warm classes that attach `create_di_capture_callback()`), so it is deselected for cold plans.
 
 This validation step is where the cold migration pattern becomes genuinely useful. A migration can "finish" and still be wrong. The repository's cold tests treat success as "the
 VM moved and still matches expectations," not just "the Migration CR reached a terminal state."
@@ -505,7 +504,7 @@ Each of those fields drives a real plan feature or a real validation path:
 - `enable_nested_virtualization: False` makes the suite assert that CPU features such as `vmx` and `svm` are disabled on the migrated VM.
 - `vm_target_namespace` separates the VM's destination namespace from the namespace that holds the MTV resources.
 - `multus_namespace` lets the test create its NADs outside the default migration namespace.
-- `guest_agent_timeout` overrides the default 120-second wait for VMware guest info during preparation, and is passed to the destination VM lookup in `check_vms()`.
+- `guest_agent_timeout` overrides the default 120-second wait for VMware guest info during preparation, and is passed to the destination VM lookup in `collect_migrated_vm_records()`.
   If VMware Tools guest info is unavailable at preparation time and the plan does not preserve static IPs, `collect_linux_guest_static_ip_metadata()` skips IP-origin
   detection with a warning instead of failing the class fixture; plans with `preserve_static_ips` still fail fast.
 

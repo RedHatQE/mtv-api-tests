@@ -21,7 +21,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.shared_disk import label_shared_disk_on_source_windows, verify_shared_disk_data_windows
 from utilities.utils import populate_vm_ids
 
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     ids=["shared-disk-windows"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestSharedDiskWindowsMigration:
+class TestSharedDiskWindowsMigration(PostMigrationChecksMixin):
     """Cold-migrate two Windows VMs sharing one NTFS disk; the owner migrates the disk and both keep bidirectional access.
 
     Purpose/Regression:
@@ -226,27 +226,4 @@ class TestSharedDiskWindowsMigration:
             vm_ssh_connections=vm_ssh_connections,
             source_provider_data=source_provider_data,
             ocp_admin_client=ocp_admin_client,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager,
-    ) -> None:
-        """Validate both migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )

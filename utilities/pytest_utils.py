@@ -3,12 +3,25 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import pytest
 import requests
+from _pytest._code.code import (
+    ExceptionChainRepr,
+    ExceptionRepr,
+    ReprEntry,
+    ReprEntryNative,
+    ReprFileLocation,
+    ReprFuncArgs,
+    ReprLocals,
+    ReprTraceback,
+)
 from dotenv import load_dotenv
 from keystoneauth1.exceptions.connection import ConnectionError as KeystoneConnectionError
 from kubernetes.dynamic.exceptions import DynamicApiError
@@ -29,19 +42,38 @@ from openstack import exceptions as os_exc
 from pytest_testconfig import config as py_config
 from simple_logger.logger import get_logger
 
-from exceptions.exceptions import SessionTeardownError, VmNotFoundError
+from exceptions.exceptions import MissingProvidersFileError, SessionTeardownError, VmNotFoundError
 from libs.providers.hyperv import HyperVProvider
 from libs.providers.openstack import OpenStackProvider
 from libs.providers.rhv import OvirtProvider
 from libs.providers.vmware import VMWareProvider
+from utilities.logger import redact_credentials
 from utilities.migration_utils import append_leftovers, archive_plan, cancel_migration, check_dv_pvc_pv_deleted
-from utilities.utils import delete_all_vms, get_cluster_client
+from utilities.utils import delete_all_vms, get_cluster_client, load_source_providers, resolve_cluster_credential
 
 if TYPE_CHECKING:
-    import pytest
     from kubernetes.dynamic import DynamicClient
 
 LOGGER = get_logger(__name__)
+
+_SECRET_KEY_PATTERN = re.compile(r"password|passphrase|secret|token|api[-_]?key", re.IGNORECASE)
+_SECRET_ENV_VARS: tuple[str, ...] = (
+    "CLUSTER_PASSWORD",
+    "OPENSHIFT_PYTHON_WRAPPER_TOKEN",
+    "COPYOFFLOAD_ESXI_PASSWORD",
+    "AAP_TOKEN",
+)
+_SECRET_PY_CONFIG_KEYS: tuple[str, ...] = ("cluster_password", "aap_token")
+# Structural JUnit attributes holding numeric counts, durations, and timestamps consumed by
+# CI/reporting tools; short numeric secrets (e.g. "0", "1") must never corrupt them.
+_JUNIT_STRUCTURAL_ATTRS: frozenset[str] = frozenset({
+    "errors",
+    "failures",
+    "skipped",
+    "tests",
+    "time",
+    "timestamp",
+})
 
 
 def is_dry_run(config: pytest.Config) -> bool:
@@ -563,6 +595,22 @@ def teardown_resources(
     return leftovers
 
 
+def _resolve_junit_xml_path(session: pytest.Session) -> Path | None:
+    """Resolve the JUnit XML path using pytest's LogXML expansion rules.
+
+    Args:
+        session (pytest.Session): The pytest session containing config options.
+
+    Returns:
+        Path | None: Normalized absolute JUnit XML path, or None when --junitxml is unset.
+    """
+    xml_path_raw = getattr(session.config.option, "xmlpath", None)
+    if not xml_path_raw:
+        return None
+    expanded = os.path.expanduser(os.path.expandvars(str(xml_path_raw)))
+    return Path(os.path.normpath(os.path.abspath(expanded)))
+
+
 def enrich_junit_xml(session: pytest.Session) -> None:
     """Read JUnit XML, send to server for analysis, write enriched XML back.
 
@@ -573,17 +621,13 @@ def enrich_junit_xml(session: pytest.Session) -> None:
     Args:
         session: The pytest session containing config options.
     """
-    xml_path_raw = getattr(session.config.option, "xmlpath", None)
-    if not xml_path_raw:
+    xml_path = _resolve_junit_xml_path(session=session)
+    if xml_path is None:
         LOGGER.warning("xunit file not found; pass --junitxml. Skipping AI analysis enrichment")
         return
 
-    xml_path = Path(xml_path_raw)
     if not xml_path.exists():
-        LOGGER.warning(
-            "xunit file not found under %s. Skipping AI analysis enrichment",
-            xml_path_raw,
-        )
+        LOGGER.warning(f"xunit file not found under {xml_path}. Skipping AI analysis enrichment")
         return
 
     server_url = os.environ["ROOTCOZ_SERVER_URL"]
@@ -619,3 +663,259 @@ def enrich_junit_xml(session: pytest.Session) -> None:
         LOGGER.info("JUnit XML enriched with AI analysis: %s", xml_path)
     else:
         LOGGER.info("No enriched XML returned (no failures or analysis failed)")
+
+
+def _extract_mapping_secrets(data: Any) -> list[str]:
+    """Recursively extract non-empty string values under credential-like keys.
+
+    Args:
+        data (Any): Nested dict/list configuration structure to inspect. ``Any`` is used because
+            provider and test-config mappings hold heterogeneous user-supplied values.
+
+    Returns:
+        list[str]: Extracted non-empty secret strings.
+    """
+    secrets: list[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(value, str):
+                if isinstance(key, str) and _SECRET_KEY_PATTERN.search(key) and value.strip():
+                    secrets.append(value)
+            elif isinstance(value, (dict, list)):
+                secrets.extend(_extract_mapping_secrets(data=value))
+    elif isinstance(data, list):
+        for item in data:
+            if isinstance(item, (dict, list)):
+                secrets.extend(_extract_mapping_secrets(data=item))
+    return secrets
+
+
+def _collect_provider_secrets(
+    config: pytest.Config,
+    source_provider_data: dict[str, Any] | None,
+    source_providers: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Extract secrets from explicit provider data or the configured providers JSON entry.
+
+    Args:
+        config (pytest.Config): Active pytest configuration.
+        source_provider_data (dict[str, Any] | None): Resolved provider dict when already loaded.
+        source_providers (dict[str, dict[str, Any]] | None): Full providers mapping for resolving
+            a ``clone_provider`` entry when ``source_provider_data`` is passed directly.
+
+    Returns:
+        list[str]: Extracted provider secret strings.
+    """
+    if source_provider_data is not None:
+        provider_entry = source_provider_data
+        providers: dict[str, dict[str, Any]] | None = source_providers
+    else:
+        if is_dry_run(config):
+            return []
+
+        try:
+            providers = load_source_providers(providers_json_path=config.getoption("providers_json", default=None))
+        except (MissingProvidersFileError, FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
+            return []
+
+        if "source_provider" not in py_config:
+            return []
+        provider_name = py_config["source_provider"]
+        raw_entry = providers.get(provider_name) if isinstance(provider_name, str) else None
+        if not isinstance(raw_entry, dict):
+            return []
+        provider_entry = raw_entry
+
+    secrets = _extract_mapping_secrets(provider_entry)
+    if (
+        isinstance(providers, dict)
+        and isinstance(clone_provider_name := provider_entry.get("clone_provider"), str)
+        and isinstance(clone_entry := providers.get(clone_provider_name), dict)
+    ):
+        secrets.extend(_extract_mapping_secrets(clone_entry))
+    return secrets
+
+
+def collect_configured_secrets(
+    config: pytest.Config,
+    source_provider_data: dict[str, Any] | None = None,
+    source_providers: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Collect configured secrets from environment variables, py_config, and provider config.
+
+    Args:
+        config (pytest.Config): Active pytest configuration.
+        source_provider_data (dict[str, Any] | None): Resolved source provider mapping when
+            already selected (for example, in pool mode).
+        source_providers (dict[str, dict[str, Any]] | None): Full providers mapping used to
+            resolve ``clone_provider`` secrets alongside ``source_provider_data``.
+
+    Returns:
+        list[str]: Secret strings to register for log and report redaction.
+    """
+    secrets: list[str] = []
+
+    if (cluster_password := resolve_cluster_credential("cluster_password")) and cluster_password.strip():
+        secrets.append(cluster_password)
+
+    for env_var in _SECRET_ENV_VARS:
+        if (env_value := os.environ.get(env_var)) and env_value.strip():
+            secrets.append(env_value)
+
+    if raw_extra := os.environ.get("COPYOFFLOAD_STORAGE_SECRET_EXTRA"):
+        try:
+            parsed_extra = json.loads(raw_extra)
+        except (json.JSONDecodeError, TypeError):
+            parsed_extra = None
+        if isinstance(parsed_extra, dict):
+            secrets.extend(_extract_mapping_secrets(parsed_extra))
+
+    for config_key in _SECRET_PY_CONFIG_KEYS:
+        if config_key in py_config:
+            config_value = py_config[config_key]
+            if isinstance(config_value, str) and config_value.strip():
+                secrets.append(config_value)
+
+    if "tests_params" in py_config and isinstance(tests_params := py_config["tests_params"], dict):
+        for test_param in tests_params.values():
+            if not isinstance(test_param, dict):
+                continue
+            vms = test_param.get("virtual_machines")
+            if not isinstance(vms, list):
+                continue
+            for vm in vms:
+                if (
+                    isinstance(vm, dict)
+                    and isinstance(passphrase := vm.get("luks_passphrase"), str)
+                    and passphrase.strip()
+                ):
+                    secrets.append(passphrase)
+
+    secrets.extend(
+        _collect_provider_secrets(
+            config=config,
+            source_provider_data=source_provider_data,
+            source_providers=source_providers,
+        )
+    )
+    return secrets
+
+
+def _sanitize_repr_traceback(traceback_repr: ReprTraceback) -> None:
+    """Redact credentials in place across a pytest ``ReprTraceback``.
+
+    Args:
+        traceback_repr (ReprTraceback): Pytest traceback representation to sanitize.
+    """
+    if isinstance(traceback_repr.extraline, str):
+        traceback_repr.extraline = redact_credentials(traceback_repr.extraline)
+
+    for entry in traceback_repr.reprentries:
+        if isinstance(entry, ReprEntry):
+            entry.lines = [redact_credentials(line) for line in entry.lines]
+            if isinstance(entry.reprfuncargs, ReprFuncArgs):
+                entry.reprfuncargs.args = [
+                    (
+                        arg_name,
+                        "*****" if _SECRET_KEY_PATTERN.search(arg_name) else redact_credentials(str(arg_value)),
+                    )
+                    for arg_name, arg_value in entry.reprfuncargs.args
+                ]
+            if isinstance(entry.reprlocals, ReprLocals):
+                entry.reprlocals.lines = [redact_credentials(line) for line in entry.reprlocals.lines]
+            if isinstance(entry.reprfileloc, ReprFileLocation):
+                entry.reprfileloc.message = redact_credentials(entry.reprfileloc.message)
+        elif isinstance(entry, ReprEntryNative):
+            entry.lines = [redact_credentials(line) for line in entry.lines]
+
+
+def _sanitize_exception_repr(exc_repr: ExceptionRepr) -> None:
+    """Redact credentials in place across a pytest ``ExceptionRepr`` or ``ExceptionChainRepr``.
+
+    Args:
+        exc_repr (ExceptionRepr): Pytest exception representation to sanitize.
+    """
+    if isinstance(exc_repr, ExceptionChainRepr):
+        sanitized_chain: list[tuple[ReprTraceback, ReprFileLocation | None, str | None]] = []
+        for reprtraceback, reprcrash, descr in exc_repr.chain:
+            _sanitize_repr_traceback(reprtraceback)
+            if isinstance(reprcrash, ReprFileLocation):
+                reprcrash.message = redact_credentials(reprcrash.message)
+            sanitized_chain.append((
+                reprtraceback,
+                reprcrash,
+                redact_credentials(descr) if isinstance(descr, str) else descr,
+            ))
+        exc_repr.chain = sanitized_chain
+
+    _sanitize_repr_traceback(exc_repr.reprtraceback)
+    if isinstance(exc_repr.reprcrash, ReprFileLocation):
+        exc_repr.reprcrash.message = redact_credentials(exc_repr.reprcrash.message)
+    exc_repr.sections = [
+        (redact_credentials(title), redact_credentials(content), sep) for title, content, sep in exc_repr.sections
+    ]
+
+
+def sanitize_test_report(report: pytest.TestReport | pytest.CollectReport) -> None:
+    """Redact credentials in place from a pytest test or collection report.
+
+    Args:
+        report (pytest.TestReport | pytest.CollectReport): Pytest report object to sanitize.
+    """
+    report.sections = [(title, redact_credentials(content)) for title, content in report.sections]
+
+    if isinstance(report, pytest.TestReport):
+        wasxfail = getattr(report, "wasxfail", None)
+        if isinstance(wasxfail, str):
+            report.wasxfail = redact_credentials(wasxfail)
+
+    longrepr = report.longrepr
+    if isinstance(longrepr, str):
+        report.longrepr = redact_credentials(longrepr)
+    elif isinstance(longrepr, tuple) and len(longrepr) == 3 and isinstance(longrepr[2], str):
+        report.longrepr = (longrepr[0], longrepr[1], redact_credentials(longrepr[2]))
+    elif isinstance(longrepr, ExceptionRepr):
+        _sanitize_exception_repr(longrepr)
+
+
+def sanitize_junit_xml(session: pytest.Session) -> None:
+    """Redact credentials from the generated JUnit XML file in place if present.
+
+    Parses the XML tree and redacts element text, tails, and non-structural attribute values
+    rather than running regexes over raw markup so closing tags and attribute quotes cannot be
+    corrupted.
+
+    Args:
+        session (pytest.Session): The pytest session containing config options.
+    """
+    if getattr(session.config, "workerinput", None) is not None:
+        return
+
+    xml_path = _resolve_junit_xml_path(session=session)
+    if xml_path is None or not xml_path.is_file():
+        return
+
+    raw_xml = xml_path.read_text(encoding="utf-8")
+    root = ET.fromstring(raw_xml)
+    changed = False
+    for elem in root.iter():
+        if elem.text is not None:
+            redacted_text = redact_credentials(elem.text)
+            if redacted_text != elem.text:
+                elem.text = redacted_text
+                changed = True
+        if elem.tail is not None:
+            redacted_tail = redact_credentials(elem.tail)
+            if redacted_tail != elem.tail:
+                elem.tail = redacted_tail
+                changed = True
+        for key, value in list(elem.attrib.items()):
+            if key in _JUNIT_STRUCTURAL_ATTRS:
+                continue
+            redacted_value = redact_credentials(value)
+            if redacted_value != value:
+                elem.attrib[key] = redacted_value
+                changed = True
+
+    if changed:
+        xml_path.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))

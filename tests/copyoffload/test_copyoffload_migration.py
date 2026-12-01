@@ -67,11 +67,11 @@ from utilities.mtv_migration import (
 from utilities.naming import resolve_destination_vm_name, sanitize_kubernetes_name
 from utilities.shared_disk import verify_vms_share_single_pvc
 from utilities.post_migration import (
-    check_vms,
     verify_data_integrity,
     verify_rdm_disk_bus_types,
     verify_scsi_reservation,
 )
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.vmware_guest_operations import create_data_integrity_marker
 from utilities.resources import create_and_store_resource
 from utilities.ssh_utils import SSHConnectionManager
@@ -83,6 +83,29 @@ EARLY_COMPLETION_MSG = (
     "Plan {plan_num} reached {completed_status} before both plans were executing simultaneously. "
     "Other plan status: {other_status}"
 )
+
+
+class _CopyoffloadDiskCountChecksMixin(PostMigrationChecksMixin):
+    """Post-migration mixin adding destination VM disk-count verification for copy-offload tests."""
+
+    def test_check_vm_disk_count(
+        self,
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+        target_namespace: str,
+    ) -> None:
+        """Verify destination VM disk counts match the migrated plan.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace for migrated VMs.
+        """
+        verify_vm_disk_count(
+            destination_provider=destination_provider,
+            plan=prepared_plan,
+            target_namespace=target_namespace,
+        )
 
 
 @pytest.mark.vsphere
@@ -101,7 +124,7 @@ EARLY_COMPLETION_MSG = (
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadThinMigration:
+class TestCopyoffloadThinMigration(PostMigrationChecksMixin):
     """Copy-offload a VM with a thin-provisioned disk using XCOPY and verify the migrated VM.
 
     Purpose/Regression:
@@ -279,32 +302,8 @@ class TestCopyoffloadThinMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
 
-
-class CopyoffloadSnapshotBase:
+class CopyoffloadSnapshotBase(_CopyoffloadDiskCountChecksMixin):
     """Base class for copy-offload snapshot migration tests with data integrity validation."""
 
     storage_map: StorageMap
@@ -484,33 +483,6 @@ class CopyoffloadSnapshotBase:
             target_namespace=target_namespace,
             expected_xcopy_used=False,
             fixture_store=fixture_store,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
         )
 
     def test_check_data_integrity(
@@ -864,7 +836,7 @@ class TestCopyoffload2TbVmSnapshotsMigration(CopyoffloadSnapshotBase):
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadThickLazyMigration:
+class TestCopyoffloadThickLazyMigration(PostMigrationChecksMixin):
     """Copy-offload a VM with a thick lazy-zeroed disk using XCOPY and verify the migrated VM.
 
     Purpose/Regression:
@@ -1039,30 +1011,6 @@ class TestCopyoffloadThickLazyMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -1080,7 +1028,7 @@ class TestCopyoffloadThickLazyMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadThickEagerMigration:
+class TestCopyoffloadThickEagerMigration(PostMigrationChecksMixin):
     """Copy-offload a VM with a thick eager-zeroed disk using XCOPY and verify the migrated VM.
 
     Purpose/Regression:
@@ -1255,30 +1203,6 @@ class TestCopyoffloadThickEagerMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-
 
 @pytest.mark.copyoffload
 @pytest.mark.incremental
@@ -1295,7 +1219,7 @@ class TestCopyoffloadThickEagerMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadMultiDiskMigration:
+class TestCopyoffloadMultiDiskMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a multi-disk VM using XCOPY and verify every disk arrives.
 
     Purpose/Regression:
@@ -1472,33 +1396,6 @@ class TestCopyoffloadMultiDiskMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -1516,7 +1413,7 @@ class TestCopyoffloadMultiDiskMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadDualDiskMixedThinThickMigration:
+class TestCopyoffloadDualDiskMixedThinThickMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM mixing thin and thick-lazy disks and verify both transfer via XCOPY (MTV-584).
 
     Purpose/Regression:
@@ -1694,33 +1591,6 @@ class TestCopyoffloadDualDiskMixedThinThickMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -1738,7 +1608,7 @@ class TestCopyoffloadDualDiskMixedThinThickMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadMultiDiskDifferentPathMigration:
+class TestCopyoffloadMultiDiskDifferentPathMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM whose added disk lives in a different datastore folder and verify XCOPY still finds it.
 
     Purpose/Regression:
@@ -1917,33 +1787,6 @@ class TestCopyoffloadMultiDiskDifferentPathMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -1963,7 +1806,7 @@ class TestCopyoffloadMultiDiskDifferentPathMigration:
     "rdm_config",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadRdmVirtualDiskMigration:
+class TestCopyoffloadRdmVirtualDiskMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with a virtual-mode RDM disk and verify it migrates as a SCSI LUN using XCOPY.
 
     Purpose/Regression:
@@ -2143,32 +1986,17 @@ class TestCopyoffloadRdmVirtualDiskMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
+    def test_check_rdm_disk_bus_types(
         self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+    ) -> None:
+        """Verify RDM disks have the expected SCSI/LUN bus types on the destination VM.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+        """
         verify_rdm_disk_bus_types(destination_provider=destination_provider, plan=prepared_plan)
 
 
@@ -2189,7 +2017,7 @@ class TestCopyoffloadRdmVirtualDiskMigration:
     "rdm_config",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadRdmPhysicalDiskMigration:
+class TestCopyoffloadRdmPhysicalDiskMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with a physical-mode (compatibility) RDM disk and verify it migrates as a SCSI LUN using XCOPY (MTV-596).
 
     Purpose/Regression:
@@ -2376,32 +2204,17 @@ class TestCopyoffloadRdmPhysicalDiskMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
+    def test_check_rdm_disk_bus_types(
         self,
         prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
     ) -> None:
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
+        """Verify RDM disks have the expected SCSI/LUN bus types on the destination VM.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+        """
         verify_rdm_disk_bus_types(destination_provider=destination_provider, plan=prepared_plan)
 
 
@@ -2423,7 +2236,7 @@ class TestCopyoffloadRdmPhysicalDiskMigration:
     "rdm_config",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadWarmRdmVirtualDiskMigration:
+class TestCopyoffloadWarmRdmVirtualDiskMigration(_CopyoffloadDiskCountChecksMixin):
     """Warm copy-offload migration of a running VM with a virtual-mode RDM disk, transferred with XCOPY (MTV-597).
 
     Purpose/Regression:
@@ -2608,33 +2421,6 @@ class TestCopyoffloadWarmRdmVirtualDiskMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-    ) -> None:
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -2656,7 +2442,7 @@ class TestCopyoffloadWarmRdmVirtualDiskMigration:
     "scsi_persistent_reservation_hco",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadRdmScsiReservationPlanEnabled:
+class TestCopyoffloadRdmScsiReservationPlanEnabled(PostMigrationChecksMixin):
     """Shared RDM LUN disks keep SCSI persistent reservation when enabled at the Plan level.
 
     Purpose/Regression:
@@ -2828,30 +2614,19 @@ class TestCopyoffloadRdmScsiReservationPlanEnabled:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
+    def test_check_vms_share_single_pvc(
         self,
         prepared_plan: dict[str, Any],
         ocp_admin_client: DynamicClient,
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
         target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
     ) -> None:
-        """Validate migrated VMs and verify SCSI reservation state."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
+        """Verify both migrated VMs share a single PVC for the shared RDM disk.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            ocp_admin_client (DynamicClient): OpenShift admin client.
+            target_namespace (str): Target namespace for migrated VMs.
+        """
         virtual_machines = prepared_plan["virtual_machines"]
         verify_vms_share_single_pvc(
             ocp_admin_client=ocp_admin_client,
@@ -2859,13 +2634,51 @@ class TestCopyoffloadRdmScsiReservationPlanEnabled:
             vm1_dest_name=resolve_destination_vm_name(virtual_machines[0]),
             vm2_dest_name=resolve_destination_vm_name(virtual_machines[1]),
         )
+
+    def test_check_vm_disk_count(
+        self,
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+        target_namespace: str,
+    ) -> None:
+        """Verify migrated VMs include the additional shared RDM disk.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace for migrated VMs.
+        """
         verify_vm_disk_count(
             destination_provider=destination_provider,
             plan=prepared_plan,
             target_namespace=target_namespace,
             additional_disks=1,
         )
+
+    def test_check_rdm_disk_bus_types(
+        self,
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+    ) -> None:
+        """Verify RDM disks have the expected SCSI/LUN bus types on destination VMs.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+        """
         verify_rdm_disk_bus_types(destination_provider=destination_provider, plan=prepared_plan)
+
+    def test_check_scsi_reservation(
+        self,
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+    ) -> None:
+        """Verify SCSI persistent reservation is enabled on shared RDM LUN disks.
+
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+        """
         verify_scsi_reservation(destination_provider=destination_provider, plan=prepared_plan)
 
 
@@ -2887,7 +2700,7 @@ class TestCopyoffloadRdmScsiReservationPlanEnabled:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadMultiDatastoreMigration:
+class TestCopyoffloadMultiDatastoreMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM whose disks sit on two different XCOPY-capable datastores and verify XCOPY is used for all.
 
     Purpose/Regression:
@@ -3072,33 +2885,6 @@ class TestCopyoffloadMultiDatastoreMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -3117,7 +2903,7 @@ class TestCopyoffloadMultiDatastoreMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadMultiDiskDifferentDatastorePathMigration:
+class TestCopyoffloadMultiDiskDifferentDatastorePathMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM whose added disk lives on another datastore in a different folder (MTV-595).
 
     Purpose/Regression:
@@ -3308,33 +3094,6 @@ class TestCopyoffloadMultiDiskDifferentDatastorePathMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-    ) -> None:
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -3354,7 +3113,7 @@ class TestCopyoffloadMultiDiskDifferentDatastorePathMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadMixedDatastoreMigration:
+class TestCopyoffloadMixedDatastoreMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with disks on one XCOPY-capable and one non-XCOPY datastore and verify per-disk transfer method.
 
     Purpose/Regression:
@@ -3559,33 +3318,6 @@ class TestCopyoffloadMixedDatastoreMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -3604,7 +3336,7 @@ class TestCopyoffloadMixedDatastoreMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadFallbackLargeMigration:
+class TestCopyoffloadFallbackLargeMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a large-disk VM on a non-XCOPY datastore and verify it completes via fallback transfer.
 
     Purpose/Regression:
@@ -3860,50 +3592,6 @@ class TestCopyoffloadFallbackLargeMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan: dict,
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict,
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager,
-    ) -> None:
-        """Validate migrated VMs and verify disk count.
-
-        Args:
-            prepared_plan: Prepared plan configuration with VM details.
-            source_provider: Source provider instance (VMware/RHV/etc).
-            destination_provider: Destination provider instance (OpenShift).
-            source_provider_data: Provider configuration data.
-            target_namespace: Target namespace for migration.
-            source_vms_namespace: Source VMs namespace.
-            source_provider_inventory: Forklift inventory for source provider.
-            vm_ssh_connections: SSH connection manager for VM validation.
-
-        Returns:
-            None
-
-        Raises:
-            AssertionError: If VM validation or disk count verification fails.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -3921,7 +3609,7 @@ class TestCopyoffloadFallbackLargeMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadIndependentPersistentDiskMigration:
+class TestCopyoffloadIndependentPersistentDiskMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with an independent-persistent disk and verify XCOPY and disk arrival.
 
     Purpose/Regression:
@@ -4097,33 +3785,6 @@ class TestCopyoffloadIndependentPersistentDiskMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -4141,7 +3802,7 @@ class TestCopyoffloadIndependentPersistentDiskMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadIndependentNonpersistentDiskMigration:
+class TestCopyoffloadIndependentNonpersistentDiskMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with an independent-nonpersistent disk and verify XCOPY and disk arrival.
 
     Purpose/Regression:
@@ -4317,33 +3978,6 @@ class TestCopyoffloadIndependentNonpersistentDiskMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -4362,7 +3996,7 @@ class TestCopyoffloadIndependentNonpersistentDiskMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffload10MixedDisksMigration:
+class TestCopyoffload10MixedDisksMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with ten disks of mixed thin and thick provisioning and verify all arrive via XCOPY.
 
     Purpose/Regression:
@@ -4540,33 +4174,6 @@ class TestCopyoffload10MixedDisksMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -4584,7 +4191,7 @@ class TestCopyoffload10MixedDisksMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadLargeVmMigration:
+class TestCopyoffloadLargeVmMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with a 1 TB data disk and verify the large transfer completes via XCOPY.
 
     Purpose/Regression:
@@ -4762,33 +4369,6 @@ class TestCopyoffloadLargeVmMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -4807,7 +4387,7 @@ class TestCopyoffloadLargeVmMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadPopulatorThrottlingMigration:
+class TestCopyoffloadPopulatorThrottlingMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload with per-ESXi-host populate pod throttling: peak concurrency respects the configured limit (MTV-696).
 
     Purpose/Regression:
@@ -5026,35 +4606,8 @@ class TestCopyoffloadPopulatorThrottlingMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-    ) -> None:
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
 
-
-class CopyoffloadDedicatedMigrationHostBase:
+class CopyoffloadDedicatedMigrationHostBase(_CopyoffloadDiskCountChecksMixin):
     """Shared resource creation and verification for dedicated-host scenarios."""
 
     storage_map: StorageMap
@@ -5269,33 +4822,6 @@ class CopyoffloadDedicatedMigrationHostBase:
             target_namespace=target_namespace,
             expected_xcopy_used=True,
             fixture_store=fixture_store,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-    ) -> None:
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
         )
 
 
@@ -5631,7 +5157,7 @@ class TestCopyoffloadDedicatedMigrationHostInvalidId:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadNonconformingNameMigration:
+class TestCopyoffloadNonconformingNameMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM whose name violates Kubernetes naming rules and verify the destination VM gets a sanitized name (MTV-579).
 
     Purpose/Regression:
@@ -5818,40 +5344,22 @@ class TestCopyoffloadNonconformingNameMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
+    def test_check_nonconforming_vm_name(
         self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify name sanitization."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
+        prepared_plan: dict[str, Any],
+        destination_provider: OCPProvider,
+        target_namespace: str,
+    ) -> None:
+        """Verify destination VM was created with the sanitized Kubernetes-compliant name.
 
-        # Verify that the destination VM was created with the sanitized Kubernetes-compliant name.
-        # This is an explicit test of the name sanitization behavior, separate from the general
-        # VM validation done by check_vms(). We need this additional check to verify the specific
-        # test scenario: that non-conforming names (capitals, underscores) are properly sanitized.
+        Args:
+            prepared_plan (dict[str, Any]): Prepared migration plan configuration.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace for migrated VMs.
+        """
         vm_cfg = prepared_plan["virtual_machines"][0]
-        # vm_cfg["name"] contains the cloned VM name (mutated by prepared_plan fixture).
-        # source_vms_data is keyed by this same name to store the provider API object.
         provider_vm_api = prepared_plan["source_vms_data"][vm_cfg["name"]]["provider_vm_api"]
         actual_source_vm_name = provider_vm_api.name
-        # MTV should sanitize the source VM name to create the destination VM name
         expected_destination_name = sanitize_kubernetes_name(actual_source_vm_name)
         LOGGER.info(
             "Verifying destination VM name sanitization: '%s' -> '%s'",
@@ -5859,13 +5367,11 @@ class TestCopyoffloadNonconformingNameMigration:
             expected_destination_name,
         )
 
-        # Use destination_provider to verify the VM exists with the sanitized name
         destination_vm = destination_provider.vm_dict(
-            name=expected_destination_name,  # Use sanitized name to look up the VM
+            name=expected_destination_name,
             namespace=target_namespace,
         )
 
-        # Assert the VM exists and has the expected sanitized name
         actual_destination_name = destination_vm["name"]
         assert actual_destination_name == expected_destination_name, (
             f"Destination VM name mismatch!\n"
@@ -5875,11 +5381,6 @@ class TestCopyoffloadNonconformingNameMigration:
             f"  This indicates the MTV operator did not properly sanitize the VM name."
         )
         LOGGER.info("✓ Destination VM name correctly sanitized to: '%s'", actual_destination_name)
-
-        # Verify that the VM disk was migrated successfully
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
 
 
 @pytest.mark.vsphere
@@ -5901,7 +5402,7 @@ class TestCopyoffloadNonconformingNameMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadWarmMigration:
+class TestCopyoffloadWarmMigration(_CopyoffloadDiskCountChecksMixin):
     """Warm copy-offload migration of a running VM with incremental transfer and cutover.
 
     Purpose/Regression:
@@ -6085,33 +5586,6 @@ class TestCopyoffloadWarmMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -6130,7 +5604,7 @@ class TestCopyoffloadWarmMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadScaleMigration:
+class TestCopyoffloadScaleMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload five VMs in one Plan and verify all migrations complete via XCOPY.
 
     Purpose/Regression:
@@ -6185,6 +5659,7 @@ class TestCopyoffloadScaleMigration:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    guest_agent_timeout = py_config["tests_params"]["test_copyoffload_scale_migration"]["guest_agent_timeout"]
 
     def test_create_storagemap(
         self,
@@ -6310,33 +5785,6 @@ class TestCopyoffloadScaleMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        destination_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs and verify disk count."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
-        verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan, target_namespace=target_namespace
-        )
-
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
@@ -6350,7 +5798,7 @@ class TestCopyoffloadScaleMigration:
 @pytest.mark.usefixtures(
     "vmware_cloud_init_ready_both_plans", "copyoffload_config", "copyoffload_ssh_key", "cleanup_migrated_vms"
 )
-class TestSimultaneousCopyoffloadMigrations:
+class TestSimultaneousCopyoffloadMigrations(PostMigrationChecksMixin):
     """Two copy-offload Plans must execute their migrations at the same time and both succeed.
 
     Purpose/Regression:
@@ -6404,13 +5852,33 @@ class TestSimultaneousCopyoffloadMigrations:
         limits.
     """
 
+    prepared_plan_1: dict[str, Any]
     storage_map_1: StorageMap
     network_map_1: NetworkMap
     plan_resource_1: Plan
 
+    prepared_plan_2: dict[str, Any]
     storage_map_2: StorageMap
     network_map_2: NetworkMap
     plan_resource_2: Plan
+
+    def _get_plan_targets(
+        self,
+        prepared_plan: dict[str, Any],
+    ) -> list[tuple[dict[str, Any], StorageMap, NetworkMap, Plan | None]]:
+        """Return both simultaneous plans for shared post-migration checks.
+
+        Args:
+            prepared_plan (dict[str, Any]): Base class-scoped prepared plan fixture.
+
+        Returns:
+            list[tuple[dict[str, Any], StorageMap, NetworkMap, Plan | None]]: Targets for plan 1 and plan 2.
+        """
+        del prepared_plan
+        return [
+            (self.prepared_plan_1, self.storage_map_1, self.network_map_1, self.plan_resource_1),
+            (self.prepared_plan_2, self.storage_map_2, self.network_map_2, self.plan_resource_2),
+        ]
 
     def test_create_storagemap_plan1(
         self,
@@ -6650,6 +6118,7 @@ class TestSimultaneousCopyoffloadMigrations:
             vm_data = source_provider_inventory.get_vm(vm_name)
             vm["id"] = vm_data["id"]
 
+        self.__class__.prepared_plan_1 = prepared_plan_1
         self.__class__.plan_resource_1 = create_plan_resource(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
@@ -6697,6 +6166,7 @@ class TestSimultaneousCopyoffloadMigrations:
             vm_data = source_provider_inventory.get_vm(vm_name)
             vm["id"] = vm_data["id"]
 
+        self.__class__.prepared_plan_2 = prepared_plan_2
         self.__class__.plan_resource_2 = create_plan_resource(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
@@ -6818,48 +6288,23 @@ class TestSimultaneousCopyoffloadMigrations:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms_plan1(
+    def test_check_vm_disk_count_plan1(
         self,
         prepared_plan_1: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
         target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
     ) -> None:
-        """Validate migrated VMs from first plan.
+        """Verify destination VM disk count for plan 1.
 
         Args:
-            prepared_plan_1: Prepared plan configuration for plan 1
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Source provider configuration data
-            target_namespace: Target namespace where VMs were migrated
-            source_vms_namespace: Source VMs namespace
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connections manager for VMs
-
-        Returns:
-            None
-
-        Raises:
-            AssertionError: If VM validation fails or disk counts mismatch
+            prepared_plan_1 (dict[str, Any]): Prepared plan configuration for plan 1.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace where VMs were migrated.
         """
-        check_vms(
-            plan=prepared_plan_1,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map_1,
-            storage_map_resource=self.storage_map_1,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
         verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan_1, target_namespace=target_namespace
+            destination_provider=destination_provider,
+            plan=prepared_plan_1,
+            target_namespace=target_namespace,
         )
 
     def test_check_xcopy_used_plan2(
@@ -6880,48 +6325,23 @@ class TestSimultaneousCopyoffloadMigrations:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms_plan2(
+    def test_check_vm_disk_count_plan2(
         self,
         prepared_plan_2: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
         target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
     ) -> None:
-        """Validate migrated VMs from second plan.
+        """Verify destination VM disk count for plan 2.
 
         Args:
-            prepared_plan_2: Prepared plan configuration for plan 2
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Source provider configuration data
-            target_namespace: Target namespace where VMs were migrated
-            source_vms_namespace: Source VMs namespace
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connections manager for VMs
-
-        Returns:
-            None
-
-        Raises:
-            AssertionError: If VM validation fails or disk counts mismatch
+            prepared_plan_2 (dict[str, Any]): Prepared plan configuration for plan 2.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace where VMs were migrated.
         """
-        check_vms(
-            plan=prepared_plan_2,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map_2,
-            storage_map_resource=self.storage_map_2,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
         verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan_2, target_namespace=target_namespace
+            destination_provider=destination_provider,
+            plan=prepared_plan_2,
+            target_namespace=target_namespace,
         )
 
 
@@ -6937,7 +6357,7 @@ class TestSimultaneousCopyoffloadMigrations:
 @pytest.mark.usefixtures(
     "vmware_cloud_init_ready_both_plans", "copyoffload_config", "copyoffload_ssh_key", "cleanup_migrated_vms"
 )
-class TestCopyoffloadConcurrentXcopyVddkMigration:
+class TestCopyoffloadConcurrentXcopyVddkMigration(PostMigrationChecksMixin):
     """An XCOPY copy-offload Plan and a standard VDDK Plan must run concurrently and both succeed.
 
     Purpose/Regression:
@@ -6991,13 +6411,33 @@ class TestCopyoffloadConcurrentXcopyVddkMigration:
         StorageMaps' offload plugin configuration.
     """
 
+    prepared_plan_1: dict[str, Any]
     storage_map_xcopy: StorageMap
     network_map_xcopy: NetworkMap
     plan_xcopy: Plan
 
+    prepared_plan_2: dict[str, Any]
     storage_map_vddk: StorageMap
     network_map_vddk: NetworkMap
     plan_vddk: Plan
+
+    def _get_plan_targets(
+        self,
+        prepared_plan: dict[str, Any],
+    ) -> list[tuple[dict[str, Any], StorageMap, NetworkMap, Plan | None]]:
+        """Return both XCOPY and VDDK plans for shared post-migration checks.
+
+        Args:
+            prepared_plan (dict[str, Any]): Base class-scoped prepared plan fixture.
+
+        Returns:
+            list[tuple[dict[str, Any], StorageMap, NetworkMap, Plan | None]]: Targets for XCOPY and VDDK plans.
+        """
+        del prepared_plan
+        return [
+            (self.prepared_plan_1, self.storage_map_xcopy, self.network_map_xcopy, self.plan_xcopy),
+            (self.prepared_plan_2, self.storage_map_vddk, self.network_map_vddk, self.plan_vddk),
+        ]
 
     def test_create_storagemap_xcopy(
         self,
@@ -7208,6 +6648,7 @@ class TestCopyoffloadConcurrentXcopyVddkMigration:
             vm_data = source_provider_inventory.get_vm(vm_name)
             vm["id"] = vm_data["id"]
 
+        self.__class__.prepared_plan_1 = prepared_plan_1
         self.__class__.plan_xcopy = create_plan_resource(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
@@ -7252,6 +6693,7 @@ class TestCopyoffloadConcurrentXcopyVddkMigration:
             vm_data = source_provider_inventory.get_vm(vm_name)
             vm["id"] = vm_data["id"]
 
+        self.__class__.prepared_plan_2 = prepared_plan_2
         self.__class__.plan_vddk = create_plan_resource(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
@@ -7354,80 +6796,42 @@ class TestCopyoffloadConcurrentXcopyVddkMigration:
             fixture_store=fixture_store,
         )
 
-    def test_check_vms_xcopy(
+    def test_check_vm_disk_count_xcopy(
         self,
         prepared_plan_1: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
         target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
     ) -> None:
-        """Validate migrated VMs from XCOPY plan.
+        """Verify destination VM disk count for the XCOPY plan.
 
         Args:
-            prepared_plan_1 (dict[str, Any]): Prepared plan configuration for the first VM.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (OCPProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider data.
-            target_namespace (str): Target namespace.
-            source_vms_namespace (str): Source VMs namespace.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connection manager.
+            prepared_plan_1 (dict[str, Any]): Prepared plan configuration for the XCOPY VM.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace where VMs were migrated.
         """
-        check_vms(
-            plan=prepared_plan_1,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map_xcopy,
-            storage_map_resource=self.storage_map_xcopy,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
         verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan_1, target_namespace=target_namespace
+            destination_provider=destination_provider,
+            plan=prepared_plan_1,
+            target_namespace=target_namespace,
         )
 
-    def test_check_vms_vddk(
+    def test_check_vm_disk_count_vddk(
         self,
         prepared_plan_2: dict[str, Any],
-        source_provider: BaseProvider,
         destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
         target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
     ) -> None:
-        """Validate migrated VMs from VDDK plan.
+        """Verify destination VM disk count for the VDDK plan.
 
         Args:
-            prepared_plan_2 (dict[str, Any]): Prepared plan configuration for the second VM.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (OCPProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider data.
-            target_namespace (str): Target namespace.
-            source_vms_namespace (str): Source VMs namespace.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connection manager.
+            prepared_plan_2 (dict[str, Any]): Prepared plan configuration for the VDDK VM.
+            destination_provider (OCPProvider): Destination OpenShift provider instance.
+            target_namespace (str): Target namespace where VMs were migrated.
         """
-        check_vms(
-            plan=prepared_plan_2,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map_vddk,
-            storage_map_resource=self.storage_map_vddk,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
         verify_vm_disk_count(
-            destination_provider=destination_provider, plan=prepared_plan_2, target_namespace=target_namespace
+            destination_provider=destination_provider,
+            plan=prepared_plan_2,
+            target_namespace=target_namespace,
         )
 
 
@@ -7448,7 +6852,7 @@ class TestCopyoffloadConcurrentXcopyVddkMigration:
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
-class TestCopyoffloadVmPopulatorThrottlingMigration:
+class TestCopyoffloadVmPopulatorThrottlingMigration(PostMigrationChecksMixin):
     """Combined VM and populate pod throttling: two VMs with multiple disks share per-host limits on one ESXi host (MTV-777).
 
     Purpose/Regression:
@@ -7734,37 +7138,4 @@ class TestCopyoffloadVmPopulatorThrottlingMigration:
             target_namespace=target_namespace,
             expected_xcopy_used=True,
             fixture_store=fixture_store,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: BaseProvider,
-        destination_provider: OCPProvider,
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: ForkliftInventory,
-        vm_ssh_connections: SSHConnectionManager | None,
-    ) -> None:
-        """Validate migrated VMs.
-
-        Args:
-            prepared_plan (dict[str, Any]): Prepared plan configuration.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (OCPProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            source_vms_namespace (str): Namespace of the source VMs.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connection manager.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )

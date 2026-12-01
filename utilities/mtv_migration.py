@@ -10,6 +10,7 @@ import yaml
 from kubernetes.dynamic.exceptions import ApiException, DynamicApiError
 from ocp_resources.migration import Migration
 from ocp_resources.network_map import NetworkMap
+from ocp_resources.node import Node
 from ocp_resources.plan import Plan
 from ocp_resources.pod import Pod
 from ocp_resources.provider import Provider
@@ -23,6 +24,7 @@ from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 from urllib3.exceptions import MaxRetryError, ProtocolError
 
 from exceptions.exceptions import (
+    MigrationNodeNotReadyError,
     MigrationNotFoundError,
     MigrationPlanExecError,
     MigrationVmUnschedulableError,
@@ -83,6 +85,32 @@ _CREATE_AND_STORE_RESOURCE_KEYS: frozenset[str] = frozenset({
 # instead of burning the whole plan timeout.
 _UNSCHEDULABLE_CHECK_INTERVAL_SECONDS = 30
 _UNSCHEDULABLE_CONFIRMATIONS_REQUIRED = 3
+
+# Consecutive NotReady observations required on the specific node hosting an active migration
+# pod or destination VMI before failing fast (~60-90s at the 30s probe interval).
+_NODE_NOT_READY_CONFIRMATIONS_REQUIRED = 3
+_NODE_READY_CONDITION_TYPE = Node.Condition.READY
+_NODE_READY_STATUS_TRUE = Node.Condition.Status.TRUE
+_TERMINAL_POD_PHASES: frozenset[str] = frozenset({Pod.Status.SUCCEEDED, Pod.Status.FAILED})
+_TERMINAL_VMI_PHASES: frozenset[str] = frozenset({
+    VirtualMachineInstance.Status.SUCCEEDED,
+    VirtualMachineInstance.Status.FAILED,
+})
+_KUBE_PROBE_ERRORS: tuple[type[BaseException], ...] = (
+    ApiException,
+    DynamicApiError,
+    MaxRetryError,
+    OSError,
+    ProtocolError,
+    ClusterStateProbeTimeout,
+)
+_KUBE_METADATA_ERRORS: tuple[type[BaseException], ...] = (
+    *_KUBE_PROBE_ERRORS,
+    AttributeError,
+    TypeError,
+    ValueError,
+)
+_NODE_READ_ERRORS: tuple[type[BaseException], ...] = (NotFoundError, *_KUBE_PROBE_ERRORS)
 
 # MTV deletes the failed objects (``deleteVmOnFailMigration``) before must-gather runs, so the
 # evidence of a failed plan is captured on the Failed poll, while it still exists.
@@ -816,6 +844,238 @@ def _confirm_unschedulable_destination_vm(plan: Plan, hits_by_vm: dict[str, int]
         raise MigrationVmUnschedulableError(vm_name=vm_name, scheduler_message=scheduler_message)
 
 
+def _active_plan_pod_selectors(plan: Plan) -> tuple[list[str], bool]:
+    """Return strict label selectors matching this plan's own conversion pods.
+
+    Includes both ``plan=<plan_uid>`` and ``migration=<migration_uid>`` selectors so pods
+    carrying only one of the two labels are still inspected while pods belonging to other
+    plans in the same namespace are never selected.
+
+    Args:
+        plan (Plan): Plan whose migration is being waited on.
+
+    Returns:
+        tuple[list[str], bool]: ``(selectors, complete)`` where ``complete`` is ``False`` if
+            a transient API error prevented resolving the Plan or Migration UID.
+    """
+    selectors: list[str] = []
+    complete = True
+
+    try:
+        plan_uid = read_with_deadline(probe=lambda: plan.instance.metadata.uid)
+        if plan_uid:
+            selectors.append(f"{CONVERSION_POD_LABEL_SELECTOR},plan={plan_uid}")
+    except _KUBE_METADATA_ERRORS as err:
+        complete = False
+        LOGGER.info(f"Could not read UID for plan '{plan.name}': {err}")
+
+    def _read_migration_uid() -> str | None:
+        try:
+            return get_migration_for_plan(plan=plan).instance.metadata.uid
+        except MigrationNotFoundError:
+            # No Migration CR exists yet, so no migration-labeled pod can exist either.
+            return None
+
+    try:
+        migration_uid = read_with_deadline(probe=_read_migration_uid)
+        if migration_uid:
+            selectors.append(f"{CONVERSION_POD_LABEL_SELECTOR},migration={migration_uid}")
+    except _KUBE_METADATA_ERRORS as err:
+        complete = False
+        LOGGER.info(f"Could not resolve Migration UID for plan '{plan.name}': {err}")
+
+    return selectors, complete
+
+
+def _list_pods_for_selector(
+    client: DynamicClient,
+    namespace: str,
+    label_selector: str,
+) -> list[tuple[str, Any, Any]]:
+    """List pod names, statuses, and specs matching ``label_selector`` in ``namespace``.
+
+    Args:
+        client (DynamicClient): Destination cluster DynamicClient.
+        namespace (str): Target namespace to query.
+        label_selector (str): Kubernetes label selector.
+
+    Returns:
+        list[tuple[str, Any, Any]]: ``(name, status, spec)`` tuples from the pod listing;
+            status and spec are dynamic Kubernetes ``ResourceField`` objects, hence ``Any``.
+    """
+    return [
+        (pod.metadata.name, pod.status, pod.spec)
+        for pod in Pod.get(client=client, namespace=namespace, label_selector=label_selector, raw=True)
+    ]
+
+
+def _get_active_plan_pod_nodes(plan: Plan) -> tuple[dict[str, str], bool]:
+    """Map active migration pods and destination VMIs for ``plan`` to their hosting nodes.
+
+    Only pods strictly owned by this plan (via ``plan=<uid>`` or ``migration=<uid>``) and
+    destination VMIs for this plan's VMs are included so unrelated workloads or nodes cannot
+    trigger a false failure. Pod and VMI listings are bounded by ``read_with_deadline`` and
+    isolated so a timeout or transient error in one still checks results from the other.
+
+    Args:
+        plan (Plan): Plan whose migration is being waited on.
+
+    Returns:
+        tuple[dict[str, str], bool]: ``(pod_nodes, complete)`` where ``pod_nodes`` maps active
+            pod/VMI name to node name and ``complete`` is ``True`` only when every listing
+            succeeded (so callers only prune stale hit counters on a complete snapshot).
+    """
+    namespace = _plan_target_namespace(plan=plan)
+    if namespace is None:
+        return {}, False
+
+    pod_nodes: dict[str, str] = {}
+    selectors, selectors_complete = _active_plan_pod_selectors(plan=plan)
+    pods_readable = selectors_complete
+    vmis_readable = True
+
+    for pod_selector in selectors:
+        try:
+            pods = read_with_deadline(
+                probe=lambda: _list_pods_for_selector(
+                    client=plan.client,
+                    namespace=namespace,
+                    label_selector=pod_selector,
+                )
+            )
+            for pod_name, pod_status, pod_spec in pods:
+                phase = pod_status.get("phase") if pod_status is not None else None
+                if phase in _TERMINAL_POD_PHASES:
+                    continue
+                node_name = pod_spec.get("nodeName") if pod_spec is not None else None
+                if node_name:
+                    pod_nodes[pod_name] = node_name
+        except _KUBE_PROBE_ERRORS as err:
+            pods_readable = False
+            LOGGER.info(f"Could not list active migration pods for plan '{plan.name}' ({pod_selector}): {err}")
+
+    try:
+        destination_vm_names = read_with_deadline(probe=lambda: _get_destination_vm_names(plan=plan))
+        if destination_vm_names:
+            vmis = read_with_deadline(
+                probe=lambda: [
+                    (vmi.metadata.name, vmi.status)
+                    for vmi in VirtualMachineInstance.get(client=plan.client, namespace=namespace, raw=True)
+                ]
+            )
+            for vmi_name, vmi_status in vmis:
+                if vmi_name not in destination_vm_names:
+                    continue
+                vmi_phase = vmi_status.get("phase") if vmi_status is not None else None
+                if vmi_phase in _TERMINAL_VMI_PHASES:
+                    continue
+                node_name = vmi_status.get("nodeName") if vmi_status is not None else None
+                if node_name:
+                    pod_nodes.setdefault(vmi_name, node_name)
+    except _KUBE_PROBE_ERRORS as err:
+        vmis_readable = False
+        LOGGER.info(f"Could not list destination VMIs for plan '{plan.name}': {err}")
+
+    return pod_nodes, pods_readable and vmis_readable
+
+
+def _read_node_not_ready_condition(
+    client: DynamicClient,
+    node_name: str,
+) -> tuple[bool, tuple[str, str, str] | None]:
+    """Read a specific destination Node's ``Ready`` condition within a bounded deadline.
+
+    Deadline expiry (``ClusterStateProbeTimeout``) is treated as an unreadable Node for this
+    cycle so a stalled API server cannot block the migration wait loop or escape unhandled.
+
+    Args:
+        client (DynamicClient): Destination cluster DynamicClient.
+        node_name (str): Name of the Node hosting an active migration pod.
+
+    Returns:
+        tuple[bool, tuple[str, str, str] | None]: ``(False, None)`` if the Node could not be read;
+            ``(True, None)`` if the Node reports ``Ready=True``; or
+            ``(True, (status, reason, message))`` when the Node is NotReady.
+    """
+    try:
+        node_status = read_with_deadline(probe=lambda: Node(client=client, name=node_name).instance.status)
+        conditions = (node_status.get("conditions") or []) if node_status is not None else []
+    except _NODE_READ_ERRORS as err:
+        LOGGER.info(f"Could not read Node '{node_name}' status, skipping node-readiness update: {err}")
+        return False, None
+
+    for condition in conditions:
+        if condition.get("type") == _NODE_READY_CONDITION_TYPE:
+            status = str(condition.get("status") or "Unknown")
+            if status == _NODE_READY_STATUS_TRUE:
+                return True, None
+            reason = str(condition.get("reason") or "Unknown")
+            message = str(condition.get("message") or "Node Ready condition is not True")
+            return True, (status, reason, message)
+
+    return True, ("Unknown", "ReadyConditionMissing", "Node status has no Ready condition")
+
+
+def _confirm_migration_pod_node_ready(
+    plan: Plan,
+    hits_by_pod: dict[tuple[str, str], int],
+    conversions_snapshot: str,
+) -> None:
+    """Confirm nodes hosting this plan's active migration pods remain Ready, failing fast if not.
+
+    Counts consecutive NotReady observations per ``(pod_name, node_name)`` pair and resets
+    counters whenever a pod finishes/disappears (on a complete listing) or its hosting node
+    recovers to ``Ready=True`` (clearing every retained pair for that node).
+
+    Args:
+        plan (Plan): Plan whose migration is being waited on.
+        hits_by_pod (dict[tuple[str, str], int]): Consecutive NotReady counts keyed by
+            ``(pod_name, node_name)``, updated in place.
+        conversions_snapshot (str): Latest Conversion CR YAML dump captured while waiting.
+
+    Raises:
+        MigrationNodeNotReadyError: When the node hosting an active migration pod or VMI stays
+            NotReady for ``_NODE_NOT_READY_CONFIRMATIONS_REQUIRED`` consecutive checks.
+    """
+    pod_nodes, complete = _get_active_plan_pod_nodes(plan=plan)
+    active_pairs: set[tuple[str, str]] = set(pod_nodes.items())
+    if complete:
+        for stale_pair in [pair for pair in hits_by_pod if pair not in active_pairs]:
+            del hits_by_pod[stale_pair]
+
+    node_checks: dict[str, tuple[bool, tuple[str, str, str] | None]] = {}
+    for pod_name, node_name in sorted(active_pairs):
+        if node_name not in node_checks:
+            node_checks[node_name] = _read_node_not_ready_condition(client=plan.client, node_name=node_name)
+
+        readable, not_ready_details = node_checks[node_name]
+        if not readable:
+            continue
+        if not_ready_details is None:
+            for pair in [pair for pair in hits_by_pod if pair[1] == node_name]:
+                del hits_by_pod[pair]
+            continue
+
+        ready_status, reason, message = not_ready_details
+        hits = hits_by_pod.get((pod_name, node_name), 0) + 1
+        hits_by_pod[(pod_name, node_name)] = hits
+        LOGGER.warning(
+            f"Node '{node_name}' hosting migration pod '{pod_name}' for plan '{plan.name}' is NotReady "
+            f"(check {hits}/{_NODE_NOT_READY_CONFIRMATIONS_REQUIRED}, status={ready_status}, reason={reason}): "
+            f"{message}"
+        )
+        if hits >= _NODE_NOT_READY_CONFIRMATIONS_REQUIRED:
+            _capture_failed_plan_evidence(plan=plan, conversions_snapshot=conversions_snapshot)
+            raise MigrationNodeNotReadyError(
+                plan_name=plan.name,
+                pod_name=pod_name,
+                node_name=node_name,
+                ready_status=ready_status,
+                reason=reason,
+                message=message,
+            )
+
+
 def _plan_conversions_yaml(plan: Plan) -> str:
     """Read the Conversion CRs the Plan owns and render them as YAML.
 
@@ -1016,11 +1276,14 @@ def wait_for_migration_complate(
     Raises:
         MigrationPlanExecError: If migration fails or doesn't reach expected condition within timeout
         MigrationVmUnschedulableError: If a migrated VM is confirmed unschedulable by the destination scheduler.
+        MigrationNodeNotReadyError: If a destination node hosting an active migration pod or VMI is
+            confirmed NotReady.
         ValueError: If the Plan reports a malformed migration status.
     """
     next_unschedulable_check = monotonic()
     next_evidence_snapshot = monotonic()
     unschedulable_hits: dict[str, int] = {}
+    node_not_ready_hits: dict[tuple[str, str], int] = {}
     conversions_snapshot = ""
 
     try:
@@ -1053,10 +1316,16 @@ def wait_for_migration_complate(
                 conversions_snapshot = _plan_conversions_yaml(plan=plan) or conversions_snapshot
 
             # Probed only on non-terminal polls, so a plan that reports its own failure on the
-            # poll where a VM is confirmed unschedulable still surfaces the plan status.
+            # poll where a VM is confirmed unschedulable or a node goes NotReady still surfaces the
+            # plan status first.
             if monotonic() >= next_unschedulable_check:
                 next_unschedulable_check = monotonic() + _UNSCHEDULABLE_CHECK_INTERVAL_SECONDS
                 _confirm_unschedulable_destination_vm(plan=plan, hits_by_vm=unschedulable_hits)
+                _confirm_migration_pod_node_ready(
+                    plan=plan,
+                    hits_by_pod=node_not_ready_hits,
+                    conversions_snapshot=conversions_snapshot,
+                )
 
     except (TimeoutExpiredError, MigrationPlanExecError) as err:
         # Storage evidence is collected for a wait timeout only: expected-failure tests raise the

@@ -119,15 +119,15 @@ An unrecognized value logs a warning and falls back to the vSphere default.
 ## Step patterns
 
 Base pattern: `test_create_storagemap` → `test_create_networkmap` → `test_create_plan` → `test_migrate_vms` →
-`test_check_vms`. Feature suites insert or replace steps:
+inherited `test_check_*` methods from `PostMigrationChecksMixin`. Feature suites insert or replace steps:
 
 | Suite | Ordered steps | Class |
 | --- | --- | --- |
-| Base 5-step | storagemap → networkmap → plan → migrate → check_vms | most suites |
-| LUKS (6-step) | storagemap → networkmap → plan → migrate → `test_verify_luks_encryption` → check_vms | `TestLuksColdMigration` |
-| XFS (6-step) | storagemap → networkmap → plan → migrate → `test_verify_xfs_version` → check_vms | `TestColdMigrationXfs`, `TestWarmMigrationXfs` |
-| Shared disk, Linux (6-step) | storagemap → networkmap → plan → migrate → `test_verify_shared_disk_data` → check_vms | `TestSharedDiskRhelMigration` |
-| Shared disk, Windows (7-step) | `test_label_shared_disk` → storagemap → networkmap → plan → migrate → `test_verify_shared_disk_data` → check_vms | `TestSharedDiskWindowsMigration` |
+| Base migration + mixin checks | storagemap → networkmap → plan → migrate → inherited `test_check_*` | most suites |
+| LUKS | storagemap → networkmap → plan → migrate → `test_verify_luks_encryption` → inherited `test_check_*` | `TestLuksColdMigration` |
+| XFS | storagemap → networkmap → plan → migrate → `test_verify_xfs_version` → inherited `test_check_*` | `TestColdMigrationXfs`, `TestWarmMigrationXfs` |
+| Shared disk, Linux | storagemap → networkmap → plan → migrate → `test_verify_shared_disk_data` → inherited `test_check_*` | `TestSharedDiskRhelMigration` |
+| Shared disk, Windows | `test_label_shared_disk` → storagemap → networkmap → plan → migrate → `test_verify_shared_disk_data` → inherited `test_check_*` | `TestSharedDiskWindowsMigration` |
 | Plan archive (6-step) | storagemap → networkmap → plan → migrate (expected failure) → `test_archive_and_delete_plan` → `test_verify_pvc_cleanup` | `TestPlanArchivePvcCleanup` |
 | Plan readiness (3-step) | storagemap → networkmap → plan, no migration | `TestColdDualNicSameNetworkPlanValidation` |
 
@@ -557,7 +557,7 @@ The negative case overrides the passphrase per VM instead of the provider entry:
 (`test_create_storagemap`, `test_create_networkmap`, `test_create_plan`), where `test_create_plan` passes
 `virtual_machines_list=luks_vm_specs`. The subclasses then add:
 
-- `TestLuksColdMigration`: `test_migrate_vms` → `test_verify_luks_encryption` → `test_check_vms`
+- `TestLuksColdMigration`: `test_migrate_vms` → `test_verify_luks_encryption` → inherited `test_check_*`
 - `TestLuksColdMigrationWrongKey`: `test_migrate_vms` only, wrapped in
   `pytest.raises(MigrationPlanExecError, match="ImageConversion")`
 
@@ -608,7 +608,7 @@ XFS-compatible virt-v2v image instead.
 **Plan wiring.** `create_plan_resource(xfs_compatibility=...)` sets the Plan CR field only when the flag is truthy, so a
 `False` value leaves the Forklift default untouched.
 
-**Step pattern (6 steps).** storagemap → networkmap → plan → migrate → `test_verify_xfs_version` → `test_check_vms`.
+**Step pattern.** storagemap → networkmap → plan → migrate → `test_verify_xfs_version` → inherited `test_check_*`.
 
 **What is verified.** `test_verify_xfs_version` reads `prepared_plan["xfs_check"]` with direct key access, looks up each
 source VM's info, and calls `check_vm_command_output()` with `command=[xfs_check["command"], xfs_check["mount_point"]]`.
@@ -662,8 +662,8 @@ reattachment during teardown so normal VM deletion removes them.
 `create_plan_resource()` renames the per-VM snake_case `migrate_shared_disks` to the camelCase `migrateSharedDisks` API
 field before serializing the VM list.
 
-**Linux step pattern (6 steps).** `TestSharedDiskRhelMigration` (markers `vsphere`, `shared_disk`, `tier0`) inserts
-`test_verify_shared_disk_data` before `test_check_vms`. That step calls `verify_shared_disk_data()`, which:
+**Linux step pattern.** `TestSharedDiskRhelMigration` (markers `vsphere`, `shared_disk`, `tier0`) inserts
+`test_verify_shared_disk_data` before inherited `test_check_*` checks. That step calls `verify_shared_disk_data()`, which:
 
 1. Locates the single shared PVC between the two destination VMs and maps each VM to its block device
 2. VM1 mounts the shared partition, writes a marker file, syncs, unmounts
@@ -791,7 +791,7 @@ already created. Archiving and deleting the Plan must clean them up, or the targ
 ```
 
 **Step pattern (6 steps).** storagemap → networkmap → plan → migrate (expected failure) → `test_archive_and_delete_plan` →
-`test_verify_pvc_cleanup`. There is no `test_check_vms`.
+`test_verify_pvc_cleanup`. Does not inherit `PostMigrationChecksMixin`.
 
 - `test_migrate_vms` — wraps `execute_migration()` in `pytest.raises(MigrationPlanExecError)`, then calls
   `validate_hook_failure_and_check_vms()`, which asserts every VM failed at the same step and that it matches the

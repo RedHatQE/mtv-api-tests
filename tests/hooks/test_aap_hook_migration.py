@@ -25,7 +25,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.ocp_provider import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
 
 
 @pytest.mark.vsphere
@@ -48,7 +47,7 @@ if TYPE_CHECKING:
     ids=["aap-hook-migration"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms", "aap_hook_refs")
-class TestAapHookMigration:
+class TestAapHookMigration(PostMigrationChecksMixin):
     """Cold-migrate a VM whose PreHook and PostHook run as Ansible Automation Platform job templates and verify the hooks gate the pipeline.
 
     Purpose/Regression:
@@ -237,39 +236,4 @@ class TestAapHookMigration:
             fixture_store=fixture_store,
             plan=self.plan_resource,
             target_namespace=target_namespace,
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        target_namespace: str,
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager | None",
-    ) -> None:
-        """Validate migrated VMs post-migration.
-
-        Args:
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (OCPProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (str): Target namespace for migration.
-            source_vms_namespace (str): Namespace of source VMs.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connections to migrated VMs.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )

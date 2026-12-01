@@ -6,7 +6,7 @@ from ocp_resources.plan import Plan
 from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import config as py_config
 
-from utilities.deep_inspection import DI_RESULTS_KEY, create_di_capture_callback
+from utilities.deep_inspection import create_di_capture_callback
 from utilities.migration_utils import get_cutover_value
 from utilities.mtv_migration import (
     create_plan_resource,
@@ -14,7 +14,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms, check_vm_command_output
+from utilities.post_migration import check_vm_command_output
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
     indirect=True,
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms", "precopy_interval_forkliftcontroller")
-class TestWarmMigrationXfs:
+class TestWarmMigrationXfs(PostMigrationChecksMixin):
     """Warm-migrate a running vSphere Linux VM whose root filesystem is XFS v4 (non-CRC) and confirm it stays intact.
 
     Purpose/Regression:
@@ -93,6 +94,7 @@ class TestWarmMigrationXfs:
     storage_map: StorageMap
     network_map: NetworkMap
     plan_resource: Plan
+    check_warm_deep_inspection = True
 
     def test_create_storagemap(
         self,
@@ -268,40 +270,3 @@ class TestWarmMigrationXfs:
                 command=[xfs_check["command"], xfs_check["mount_point"]],
                 expected_output=xfs_check["expected_output"],
             )
-
-    def test_check_vms(
-        self,
-        fixture_store: dict[str, Any],
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
-    ) -> None:
-        """Validate migrated VMs.
-
-        Args:
-            fixture_store: Fixture store for DI result retrieval
-            prepared_plan: Plan configuration with VM details
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Provider configuration from .providers.json
-            source_vms_namespace: Source VMs namespace
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connection manager for VMs
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
-        )

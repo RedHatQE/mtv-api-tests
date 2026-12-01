@@ -12,7 +12,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms, check_vm_command_output
+from utilities.post_migration import check_vm_command_output
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import populate_vm_ids
 
 if TYPE_CHECKING:
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
     indirect=True,
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestColdMigrationXfs:
+class TestColdMigrationXfs(PostMigrationChecksMixin):
     """Cold-migrate a vSphere Linux VM with XFS v4 (non-CRC) filesystems and confirm they stay intact and mounted.
 
     Purpose/Regression:
@@ -256,36 +257,3 @@ class TestColdMigrationXfs:
                 command=[xfs_check["command"], xfs_check["mount_point"]],
                 expected_output=xfs_check["expected_output"],
             )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
-    ) -> None:
-        """Validate migrated VMs.
-
-        Args:
-            prepared_plan: Plan configuration with VM details
-            source_provider: Source provider instance
-            destination_provider: Destination provider instance
-            source_provider_data: Provider configuration from .providers.json
-            source_vms_namespace: Source VMs namespace
-            source_provider_inventory: Source provider inventory
-            vm_ssh_connections: SSH connection manager for VMs
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )

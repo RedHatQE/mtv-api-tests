@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from ocp_resources.provider import Provider
 from simple_logger.logger import get_logger
@@ -16,6 +16,14 @@ LOGGER = get_logger(__name__)
 
 
 class OVAProvider(BaseProvider):
+    EXCLUDED_POST_MIGRATION_CHECKS: ClassVar[frozenset[str]] = frozenset({
+        "test_check_cpu",
+        "test_check_memory",
+        "test_check_storage",
+        "test_check_pvc_names",
+        "test_check_network",
+    })
+
     def __init__(self, ocp_resource: Provider | None = None, **kwargs: Any) -> None:
         super().__init__(ocp_resource=ocp_resource, **kwargs)
         self.type = Provider.ProviderType.OVA

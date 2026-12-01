@@ -282,7 +282,7 @@ That is why remote scenarios behave so much like local ones:
 
 - The same helper creates the `Plan`.
 - The same `execute_migration()` function creates the `Migration` CR and waits for completion.
-- The same `check_vms()` validation path is used afterward.
+- The same `PostMigrationChecksMixin` (`test_check_*`) validation path runs afterward.
 
 This is the most useful mental model for users: in `mtv-api-tests`, remote OpenShift migration is mainly a destination-provider swap, not a separate migration architecture.
 

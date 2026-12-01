@@ -234,13 +234,13 @@ class TestSanityColdMtvMigration:
         assert self.storage_map, "StorageMap creation failed"
 ```
 
-That five-step flow repeats throughout the repository:
+That standard flow repeats throughout the repository:
 
 1. Create `StorageMap` (`test_create_storagemap`)
 2. Create `NetworkMap` (`test_create_networkmap`)
 3. Create `Plan` (`test_create_plan`)
 4. Execute migration (`test_migrate_vms`)
-5. Validate migrated VMs (`test_check_vms`)
+5. Validate migrated VMs via inherited `test_check_*` methods from `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`)
 
 Feature suites insert or replace steps. The verified variants, all defined in `AGENTS.md` under "Step patterns" and present in
 `tests/`, are: the 4-step plan-readiness pattern, the 6-step plan-archive PVC cleanup pattern, the 6-step shared-disk (Linux)
@@ -329,6 +329,9 @@ Key fixtures in `conftest.py` include:
 - `mtv_version_checker` skips tests whose `min_mtv_version` marker is not satisfied.
 - `labeled_worker_node` and `target_vm_labels` implement the `target_node_selector` and `target_labels` plan features.
 - `vm_ssh_connections` manages post-migration SSH sessions to migrated VMs.
+- `migrated_vm_records_cache` provides a per-parametrization cache for collected `MigratedVmRecord` entries, scoped to
+  `class_plan_config`, keyed by `(id(plan), plan["_vm_target_namespace"], tuple((vm["name"], resolve_destination_vm_name(vm)) for vm in plan["virtual_machines"]))`,
+  caching collection failures as `None` so sibling checks fail fast, and cleared automatically on teardown.
 - `cleanup_migrated_vms` deletes migrated VMs after each test class.
 
 A few practical details are worth calling out:

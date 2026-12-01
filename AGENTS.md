@@ -164,22 +164,22 @@ end-to-end against live infrastructure.
 ### Step patterns
 
 Base: `test_create_storagemap` → `test_create_networkmap` → `test_create_plan` →
-`test_migrate_vms` → `test_check_vms`. Feature variants insert their step(s) before
-`test_check_vms`:
+`test_migrate_vms`, followed by inherited `test_check_*` methods from `PostMigrationChecksMixin`
+(`utilities/post_migration_checks.py`). Feature variants insert their step(s) before `test_check_*`:
 
 | Pattern (marker/naming) | Steps |
 | --- | --- |
-| Shared disk, Linux (`shared_disk`) | + `test_verify_shared_disk_data` before `check_vms` |
+| Shared disk, Linux (`shared_disk`) | + `test_verify_shared_disk_data` before `test_check_*` |
 | Shared disk, Windows | + `test_label_shared_disk` first, then shared-disk Linux steps |
-| Copy-offload (`copyoffload`) | + `test_check_xcopy_used` before `check_vms` |
+| Copy-offload (`copyoffload`) | + `test_check_xcopy_used` before shared `test_check_*` |
 | Copy-offload throttling | + `test_verify_populator_throttling`, then `check_xcopy_used` |
 | Copy-offload VM+populator throttling | + `test_verify_vm_inflight_throttling`, then throttling steps |
 | Copy-offload dedicated host | + `test_verify_dedicated_migration_host`, then `check_xcopy_used` |
 | LUKS | + `test_verify_luks_encryption` |
 | Exclude-disks (`exclude_disks`, vSphere) | + `test_verify_excluded_disks` (disk exclusion by bus address) |
 | XFS (`xfs_compatibility: True`) | + `test_verify_xfs_version` |
-| Plan-archive PVC cleanup (`tests/plan_lifecycle/`) | migrate (expected `MigrationPlanExecError`) → `test_archive_and_delete_plan` → `test_verify_pvc_cleanup`; no `check_vms` |
-| Resume-conversion (`vsphere`) | migrate (expected fail) → `test_verify_pvcs_preserved` → `test_resume_migration` → `check_vms` |
+| Plan-archive PVC cleanup (`tests/plan_lifecycle/`) | migrate (expected `MigrationPlanExecError`) → `test_archive_and_delete_plan` → `test_verify_pvc_cleanup`; no `PostMigrationChecksMixin` |
+| Resume-conversion (`vsphere`) | migrate (expected fail) → `test_verify_pvcs_preserved` → `test_resume_migration` → `test_check_*` |
 | Plan-readiness (4-step) | verify_\<feature\> → storagemap → networkmap → plan; no migration |
 
 ### Example class
@@ -194,7 +194,7 @@ Base: `test_create_storagemap` → `test_create_networkmap` → `test_create_pla
 @pytest.mark.usefixtures("cleanup_migrated_vms")
 @pytest.mark.incremental
 @pytest.mark.tier0
-class TestNameHere:
+class TestNameHere(PostMigrationChecksMixin):
     """[One-sentence product scenario.]
 
     Purpose/Regression:
@@ -234,17 +234,15 @@ class TestNameHere:
     def test_migrate_vms(self, ...):
         """Execute migration."""
         ...
-
-    def test_check_vms(self, ...):
-        """Validate migrated VMs."""
-        ...
 ```
 
-The docstring above is the structural template — replace every bracketed placeholder with the real
-scenario content; placeholder brackets left as-is will not survive review. Method signatures and
-imports are elided (`...`) — request only the fixtures each method needs.
-`@pytest.mark.incremental` gives sequential test dependencies; shared state lives on the class
-(`self.__class__.attribute`).
+Replace every bracketed placeholder above with real scenario content; elided imports/signatures
+(`...`) request only the fixtures each method needs. `@pytest.mark.incremental` chains setup and
+migration steps (shared state lives on `self.__class__`), while
+`_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)` lets sibling `test_check_*` methods run
+independently after migration. Name scoped checks by OS/provider (`test_check_vsphere_*`,
+`test_check_rhv_*`, `test_check_windows_*`, `test_check_linux_*`); `pytest_collection_modifyitems`
+deselects inapplicable checks by plan/provider and orders checks after migration.
 
 ### VM configuration options (`tests_params` per-VM dicts)
 
@@ -296,8 +294,8 @@ Every other key in our config (`py_config`, `plan`, `tests_params`) is accessed 
 ## Test-Plan Docstring Accuracy
 
 Plans describe what the test **actually does** — verified against the class's config keys, the
-utilities it calls, and `check_vms()`'s provider-conditional gating (static-IP assertions run only
-for vSphere/Hyper-V; NIC-name assertions only for vSphere). Asserted is not inferred: a migration
+utilities it calls, and `PostMigrationChecksMixin` / `verify_*` provider-conditional gating
+(static-IP assertions run only for vSphere/Hyper-V; NIC-name assertions only for vSphere). Asserted is not inferred: a migration
 reporting `Succeeded` does not prove a hook ran — say which is checked and how. The full
 human-review checklist is in [`test_plan_schema.md`](test_plan_schema.md).
 
@@ -320,8 +318,6 @@ human-review checklist is in [`test_plan_schema.md`](test_plan_schema.md).
 - **No rebase on PR branches (MUST):** never rebase or rewrite history on a PR branch; force-push
   is never needed. Bring a PR up to date by merging main INTO the branch. Qodo anchors reviews to
   commit SHAs — a rebase forces a full re-review and loses the approved state.
-- **Test execution prohibition:** AI must NEVER run tests (`pytest`, `uv run pytest`) — they need
-  live clusters, providers, and credentials. Read/analyze/write/fix only.
 - **No module-level provider loading (MUST, hook):** `load_source_providers()` only inside the
   pytest ecosystem (fixtures, hooks) — module-level calls run before pytest parses CLI args like
   `--providers-json` (hook: `check-no-module-load-source-providers`).

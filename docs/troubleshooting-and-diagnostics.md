@@ -114,14 +114,25 @@ A passing example in the repo is very small:
 <?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="231.588" timestamp="2021-09-15T02:34:21.557789" hostname="fedora"><testcase classname="test_mtv" name="test_mtv_migration_interop[plans0]" time="231.539" /></testsuite></testsuites>
 ```
 
-In real failure runs, the XML is much more informative because it includes logging and failure details from pytest.
+In real failure runs, the XML is much more informative because it includes logging and failure details from pytest. Before `pytest_sessionfinish` ends (and before `--analyze-with-ai` posts the file), `sanitize_junit_xml()` parses the generated `junit-report.xml` and redacts credentials from element text, tails, and attributes without breaking XML markup.
+
+## Credential Redaction In Logs And Reports
+
+The suite redacts credentials across four output paths so secrets do not leak into CI logs, terminal output, or JUnit artifacts:
+
+- **Logging handlers (`utilities/logger.py`).** `setup_logging()` attaches `_CredentialRedactingFilter` to both the console `StreamHandler` and the rotating `pytest-tests.log` `RotatingFileHandler`. On every `LogRecord`, the filter renders lazy `%`-formatted `record.args` before masking, formats and masks `exc_info`/`exc_text` tracebacks, and masks `stack_info` through `redact_credentials()`.
+- **Registered secrets (`conftest.py`, `utilities/pytest_utils.py`).** `pytest_sessionstart` calls `register_redacted_secrets(collect_configured_secrets(config=session.config))`, and `source_provider_data` registers again once a source provider (including a pool member) is resolved, passing `source_providers` so `clone_provider` secrets are also registered in pool mode. `collect_configured_secrets()` gathers values from `resolve_cluster_credential("cluster_password")`, environment variables (`CLUSTER_PASSWORD`, `OPENSHIFT_PYTHON_WRAPPER_TOKEN`, `COPYOFFLOAD_ESXI_PASSWORD`, `AAP_TOKEN`, and JSON dict entries in `COPYOFFLOAD_STORAGE_SECRET_EXTRA` whose own key matches the credential-key pattern), `py_config` keys (`cluster_password`, `aap_token`), VM `luks_passphrase` entries in `tests_params`, and credential-like keys (`password`, `passphrase`, `secret`, `token`, `api_key`, `apikey`, `api-key`) in the configured source provider and its `clone_provider`, walking nested mappings such as `storage_secret_extra` and skipping non-secret settings such as `"STORAGE_SKIP_SSL_VERIFICATION": "true"`. `register_redacted_secrets()` skips blank values and stores raw, HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped variants sorted longest-first. Secrets shorter than 4 characters after stripping whitespace and bare credential keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`) are not discarded; they are compiled into a separate bounded-pattern registry (`(?<![A-Za-z0-9_])<variant>(?![A-Za-z0-9_])`) while longer non-keyword secrets go into the standard literal registry. `redact_credentials()` runs prefix and assignment patterns first (masking `Authorization: Bearer/Basic` and `Bearer` tokens, `--password`/`--passphrase`/`--token`/`--secret`/`--api-key` flags, HTTP(S) URL userinfo passwords, and `:`/`=` assignments for `password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, and `authorization` in plain, quoted, backslash-escaped, and HTML-entity-quoted forms with `*****`), then replaces registered literal secrets with `***`, and finally replaces bounded-pattern matches with `***`.
+- **Pytest failure/collection reports and console tracebacks (`conftest.py`, `utilities/pytest_utils.py`).** `pytest_runtest_makereport` calls `sanitize_test_report()` on every `setup`, `call`, and `teardown` report, and `pytest_collectreport` (`tryfirst=True`) calls it on failed collection reports before reporting plugins consume them. `sanitize_test_report()` redacts `report.sections`, `wasxfail`, string or 3-tuple `longrepr`, and structured `ExceptionRepr` / `ExceptionChainRepr` tracebacks (code lines, crash messages, local variable displays, section text, and function arguments whose parameter names match credential keys, masked to `*****`).
+- **JUnit XML (`conftest.py`, `utilities/pytest_utils.py`).** Both `sanitize_junit_xml()` and `enrich_junit_xml()` resolve `--junitxml` via `_resolve_junit_xml_path()` using pytest's `LogXML` expansion rules: `os.path.expanduser(os.path.expandvars(...))`, then `os.path.normpath(os.path.abspath(...))`. In the post-yield `finally` block of `pytest_sessionfinish`, `sanitize_junit_xml()` parses the resolved JUnit XML file as an XML tree, redacts element text, tails, and attribute values in place, and writes UTF-8 bytes with an explicit `encoding="utf-8"` XML declaration before `enrich_junit_xml()` runs. It skips xdist workers when `workerinput` is present so only the controller or single-process runner that owns `LogXML` rewrites the file.
+
+For the full list of secret sources and handling practices, see [Optional Integrations And Secrets](optional-integrations-and-secrets.html#automatic-credential-redaction).
 
 ## AI Enrichment
 
-When you pass `--analyze-with-ai`, the suite posts the raw JUnit XML to a **rootcoz** server and writes the enriched XML back to the same
+When you pass `--analyze-with-ai`, the suite runs `sanitize_junit_xml()` first, then posts the sanitized JUnit XML to a **rootcoz** server and writes the enriched XML back to the same
 file. rootcoz is an external service, not part of this repository; this page only documents the client half of the contract.
 
-```499:554:utilities/pytest_utils.py
+```598:649:utilities/pytest_utils.py
 def enrich_junit_xml(session: pytest.Session) -> None:
     """Read JUnit XML, send to server for analysis, write enriched XML back.
 
@@ -132,17 +143,13 @@ def enrich_junit_xml(session: pytest.Session) -> None:
     Args:
         session: The pytest session containing config options.
     """
-    xml_path_raw = getattr(session.config.option, "xmlpath", None)
-    if not xml_path_raw:
+    xml_path = _resolve_junit_xml_path(session=session)
+    if xml_path is None:
         LOGGER.warning("xunit file not found; pass --junitxml. Skipping AI analysis enrichment")
         return
 
-    xml_path = Path(xml_path_raw)
     if not xml_path.exists():
-        LOGGER.warning(
-            "xunit file not found under %s. Skipping AI analysis enrichment",
-            xml_path_raw,
-        )
+        LOGGER.warning(f"xunit file not found under {xml_path}. Skipping AI analysis enrichment")
         return
 
     server_url = os.environ["ROOTCOZ_SERVER_URL"]
@@ -276,7 +283,7 @@ Every artifact is written with the resolved `CLUSTER_PASSWORD` redacted, and the
 | `storage` | A migration wait times out, or a migrated VM is confirmed unschedulable | the target namespace's PVC and DataVolume listings, the full body of at most 20 non-Bound PVCs (the listing names every claim with its phase), the namespace's events of the last 24 hours oldest first, the body of the storage class under test (the `--tc=storage_class` value the PVC canary also binds on), the PersistentVolumes the bound claims of that class point at, and the `VolumeAttachment` of each of those volumes with driver, node, `attached`, `attachError` and `detachError`. Container logs are collected for two pod selections — every pod whose `spec.volumes` references one of those claims, and the storage driver's pods — as current logs plus, for containers that have restarted at least once, their previous logs. The driver is named by the cluster, never hardcoded: the class's `provisioner` while its claim is Pending (no volume, so no attachment to read), the attachment's `attacher` once it binds. A `kubernetes.io/no-provisioner` class names no driver of its own, so it contributes nothing to the selection: a claim on such a class still gets driver pods when its bound volume has an attachment that names a driver, and the one-line notice appears only when no attachment supplies a name either. Driver pods are collected only when the namespace holds a claim of that class |
 
 The target namespace is read defensively (attribute, transport and parse failures all degrade to no snapshot) and the dump is skipped when the read fails or
-`--skip-data-collector` is set, so collecting evidence can never replace the `MigrationPlanExecError` / `MigrationVmUnschedulableError` the caller is supposed to see.
+`--skip-data-collector` is set, so collecting evidence can never replace the `MigrationPlanExecError` / `MigrationVmUnschedulableError` / `MigrationNodeNotReadyError` the caller is supposed to see.
 
 Deliberately **not** dumped: the storage snapshot for the generic `MigrationPlanExecError`. Expected-failure tests (`tests/plan_lifecycle/`, `TestPostHookRetainFailedVm`, resume-conversion) raise it on
 purpose, so paying for a full storage snapshot there would only slow the suite down. Every failure path is a no-op under `--skip-data-collector`.
@@ -360,7 +367,7 @@ What this means in practice:
 - State lives on each worker's session object. Worker-qualified artifact names prevent workers from sharing a destination. At most one successful gather is recorded per class-plan instance per worker, including if scheduling later returns to that instance.
 - The gather entry point reports success only when the destination holds diagnostics after an attempt. Missing collector resources and known command, filesystem, authentication, API and transport failures return `False`. Those operational failures stay pending for session-finish retry only for class-plan gathers; failed standalone attempts are not queued. Missing or invalid CSV deployments/containers/environment values, IDMS mirror entries/sources, channels or image digest separators raise `MustGatherImageError` and propagate instead of returning `False`. The class-plan pending entry remains queued after that error, so a later boundary or session-finish retry may attempt the gather again and propagate the metadata error again. The wrapper has no dedicated missing-API exception; only its `_get_api_version` discovery error for the Subscription and CSV kinds is treated as operational — IDMS API-unavailability falls back to the CSV image inside image resolution. Malformed metadata structures and other programming or configuration errors also propagate with the class-plan entry left pending.
 - A teardown failure on an earlier method is queued until the class-plan boundary when possible, so it does not prematurely mark the instance collected. A failure reported after boundary finalization gathers immediately only if no successful gather exists; it uses this instance's start-time window but necessarily sees post-finalizer cluster state. A successful pre-finalizer gather suppresses the repeat.
-- The modern `wrapper=True` teardown hook yields in `finally` before propagating collector errors. Fixture finalizer exceptions propagate naturally without an old-style pluggy teardown warning, with any collector error chained. A class-plan boundary collector error is stashed on the boundary item, raised once as that item's teardown error, and consumed by the exception-interaction hook instead of being retried there — a second raise inside that hook would abort the worker with an INTERNALERROR. The pending entry stays queued for the session-end flush, so a later boundary or session-finish retry may surface the error again. The session-finish wrapper runs the pending-gather flush, resource inventory writing, configured teardown and temporary-directory removal before it yields to pytest session hooks — the xdist worker reports completion from its own session-finish wrapper, and cleanup placed after that yield could be interrupted by worker shutdown mid-deletion — then runs the extra summary and enabled AI enrichment, which need other plugins' session-finish output. A cleanup error raised before the yield is stashed and re-raised after it, so later session-hook or cleanup failures take precedence with earlier errors chained, not silently discarded.
+- The modern `wrapper=True` teardown hook yields in `finally` before propagating collector errors. Fixture finalizer exceptions propagate naturally without an old-style pluggy teardown warning, with any collector error chained. A class-plan boundary collector error is stashed on the boundary item, raised once as that item's teardown error, and consumed by the exception-interaction hook instead of being retried there — a second raise inside that hook would abort the worker with an INTERNALERROR. The pending entry stays queued for the session-end flush, so a later boundary or session-finish retry may surface the error again. The session-finish wrapper runs the pending-gather flush, resource inventory writing, configured teardown and temporary-directory removal before it yields to pytest session hooks — the xdist worker reports completion from its own session-finish wrapper, and cleanup placed after that yield could be interrupted by worker shutdown mid-deletion — then runs the extra summary, followed in `finally` by `sanitize_junit_xml()` and enabled AI enrichment, which need other plugins' session-finish output. A cleanup error raised before the yield is stashed and re-raised after it, so later session-hook or cleanup failures take precedence with earlier errors chained, not silently discarded.
 - This guarantees independent cleanup attempts after collector, inventory or teardown errors, not successful cleanup. The existing inventory helper logs write failures. Session teardown failures are logged, trigger the configured full gather scoped to session start, and re-raise; if that gather raises too, its error propagates with the teardown error chained. Process crashes and forced termination remain outside this guarantee.
 - Session finish retries exceptional remaining pending gathers on a surviving worker using each identity's recorded start time, but cannot promise pre-cleanup resources after interrupted hooks. It cannot recover in-memory pending state from a crashed worker. Artifacts are not guaranteed if retries fail.
 - If teardown leaves leftovers behind, a session-start-scoped `run_must_gather()` runs at session finish as a fallback.
@@ -414,6 +421,11 @@ These issues usually show up as setup failures, plan readiness timeouts, or earl
   that lacks memory). `wait_for_migration_complate()` fails fast here with `MigrationVmUnschedulableError` after the destination
   `VirtualMachineInstance` reports `PodScheduled=False`/`Unschedulable` for 3 consecutive 30-second checks, instead of waiting for
   `plan_wait_timeout`. The suite never frees node capacity, so this state does not recover within a run.
+- A destination worker node hosting an active conversion pod or destination VMI for the plan goes `NotReady` (`Ready` condition
+  status `False` or `Unknown`). `wait_for_migration_complate()` inspects only the specific nodes hosting this plan's active pods
+  and VMIs on the 30-second probe cadence (ignoring unrelated cluster nodes), captures failed-plan evidence, and fails fast with
+  `MigrationNodeNotReadyError` once the same `(pod_name, node_name)` stays `NotReady` for 3 consecutive checks (~60–90 seconds);
+  the counter resets if the pod finishes or the node recovers to `Ready=True`.
 - Hook execution fails at `PreHook` or `PostHook`.
 - Warm migration timing is wrong for the environment.
 
@@ -464,7 +476,7 @@ A migration can succeed and the test can still fail later. The post-migration va
 
 So “migration failed” and “test failed” are not always the same thing.
 
-> **Tip:** If the test only fails in `test_check_vms`, the migration itself may already be complete. At that point, spend less time in the initial `Plan` conditions and more time
+> **Tip:** If a test only fails in `test_check_*` methods, the migration itself may already be complete. At that point, spend less time in the initial `Plan` conditions and more time
 > on the migrated VM, its PVCs, its launcher/VMI state, and guest-level checks.
 
 ## Copy-Offload-Specific Checks
@@ -551,9 +563,9 @@ Why this matters:
 - A `PostHook` failure can still leave a migrated VM behind, and that VM is worth inspecting.
 - The real question is often not “did it fail?” but “did it fail at the expected step?”
 
-> **Tip:** In class-based incremental tests, focus on the first real failure. Later tests in the same class may be marked `xfail` because
-> the earlier step already failed. `conftest.py` implements this by recording the first failed `incremental`-marked test and xfail-ing every
-> later test in the same class.
+> **Tip:** In class-based incremental tests, focus on the first real failure. When a setup or migration step fails, later tests in the same class are marked `xfail` because
+> `conftest.py` records the first failed non-`test_check_*` `incremental` step and xfails every later test in the class. Failing `test_check_*` checks are independent
+> (`_INCREMENTAL_INDEPENDENT_PREFIXES = ("test_check_",)`) and do not xfail sibling checks.
 
 ## Best Places To Inspect When Migrations Fail
 

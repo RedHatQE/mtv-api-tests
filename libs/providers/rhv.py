@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import ovirtsdk4
 from ocp_resources.provider import Provider
@@ -27,6 +27,9 @@ class OvirtProvider(BaseProvider):
     """
     https://github.com/oVirt/ovirt-engine-sdk/tree/master/sdk/examples
     """
+
+    PROVIDER_CHECK_PREFIX: ClassVar[str | None] = "test_check_rhv_"
+    SUPPORTS_SSL_CHECK: ClassVar[bool] = True
 
     def __init__(
         self,

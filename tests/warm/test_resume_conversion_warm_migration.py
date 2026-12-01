@@ -7,7 +7,7 @@ from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import config as py_config
 
 from exceptions.exceptions import MigrationPlanExecError
-from utilities.deep_inspection import DI_RESULTS_KEY, create_di_capture_callback
+from utilities.deep_inspection import create_di_capture_callback
 from utilities.migration_utils import get_cutover_value
 from utilities.mtv_migration import (
     create_plan_resource,
@@ -15,7 +15,7 @@ from utilities.mtv_migration import (
     get_storage_migration_map,
     wait_for_migration_complate,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.resume_conversion import (
     FailedConversionState,
     execute_resume_migration,
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
-    from utilities.ssh_utils import SSHConnectionManager
 
 
 # Any: pytest provides the prepared-plan and teardown-store fixtures as dynamic dictionaries.
@@ -164,7 +163,7 @@ def _create_resume_plan(
     ids=["MTV-6203-resume-conversion"],
 )
 @pytest.mark.usefixtures("precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
-class TestResumeConversionWarmMigration:
+class TestResumeConversionWarmMigration(PostMigrationChecksMixin):
     """Verify resumeConversion recovers a warm migration after conversion failure.
 
     Purpose/Regression:
@@ -206,6 +205,7 @@ class TestResumeConversionWarmMigration:
     network_map: NetworkMap
     plan_resource: Plan
     failed_conversion_state: FailedConversionState
+    check_warm_deep_inspection = True
 
     def test_create_storagemap(
         self,
@@ -406,45 +406,6 @@ class TestResumeConversionWarmMigration:
             pvc_uids=self.failed_conversion_state.pvc_uids,
         )
         verify_resume_skipped_disk_copy(plan=self.plan_resource)
-
-    def test_check_vms(
-        self,
-        fixture_store: dict[str, Any],  # Any: dynamic pytest teardown store.
-        prepared_plan: dict[str, Any],  # Any: dynamic pytest plan configuration.
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],  # Any: heterogeneous provider configuration.
-        target_namespace: str,
-        source_vms_namespace: str | None,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager",
-    ) -> None:
-        """Validate migrated VMs after resume.
-
-        Args:
-            fixture_store (dict[str, Any]): Fixture store containing captured DI results.
-            prepared_plan (dict[str, Any]): The prepared migration plan.
-            source_provider (BaseProvider): Source provider instance.
-            destination_provider (BaseProvider): Destination provider instance.
-            source_provider_data (dict[str, Any]): Source provider configuration data.
-            target_namespace (str): Target namespace for migration.
-            source_vms_namespace (str | None): Namespace of source VMs, when applicable.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager): SSH connections to migrated VMs.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-            plan_resource=self.plan_resource,
-            di_results=fixture_store.get(DI_RESULTS_KEY),
-        )
 
 
 @pytest.mark.vsphere

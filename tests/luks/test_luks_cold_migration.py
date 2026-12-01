@@ -15,7 +15,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms, verify_luks_encryption
+from utilities.post_migration import verify_luks_encryption
+from utilities.post_migration_checks import PostMigrationChecksMixin
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
@@ -168,7 +169,7 @@ class LuksColdMigrationBase:
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
 @pytest.mark.incremental
-class TestLuksColdMigration(LuksColdMigrationBase):
+class TestLuksColdMigration(PostMigrationChecksMixin, LuksColdMigrationBase):
     """Cold-migrate a VM with a LUKS-encrypted disk using the correct passphrase and verify encryption survives.
 
     Purpose/Regression:
@@ -264,42 +265,6 @@ class TestLuksColdMigration(LuksColdMigrationBase):
                 source_provider_data=source_provider_data,
                 source_vm_info=source_vm_info,
             )
-
-    def test_check_vms(
-        self,
-        prepared_plan: dict[str, Any],
-        source_provider: "BaseProvider",
-        destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
-        source_provider_inventory: "ForkliftInventory",
-        vm_ssh_connections: "SSHConnectionManager | None",
-    ) -> None:
-        """Validate migrated VMs.
-
-        Args:
-            prepared_plan (dict[str, Any]): Test plan configuration with VM details.
-            source_provider (BaseProvider): Source provider connection.
-            destination_provider (OCPProvider): Destination provider connection.
-            source_provider_data (dict[str, Any]): Source provider configuration.
-            source_vms_namespace (str): Source VMs namespace.
-            source_provider_inventory (ForkliftInventory): Source provider inventory.
-            vm_ssh_connections (SSHConnectionManager | None): SSH connections for connectivity testing.
-
-        Raises:
-            AssertionError: If any VM validation checks fail.
-        """
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=destination_provider,
-            source_provider_data=source_provider_data,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
-        )
 
 
 @pytest.mark.vsphere

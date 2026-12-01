@@ -5,15 +5,17 @@ import json
 import multiprocessing
 import os
 import re
+import ssl
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from subprocess import STDOUT, check_output
+from subprocess import DEVNULL, STDOUT, check_output
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 import ovirtsdk4
 import pytest
+import requests
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ApiException, DynamicApiError
 from ocp_resources.cluster_service_version import ClusterServiceVersion  # noqa: I001
@@ -64,6 +66,9 @@ VALID_NETWORK_IP_MODES: tuple[str, ...] = ("preserve", "dhcp", "none")
 # obsolete CSV leaves this phase (Replacing/Replaced) before it is deleted.
 _CSV_PHASE_SUCCEEDED = "Succeeded"
 _CSV_PHASE_SUPERSEDING = ("Replacing", "Deleting")
+_PEM_CERT_PATTERN = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
+# Precedence order for explicit CA bundle environment overrides, matching Requests and OpenSSL.
+_CA_BUNDLE_OVERRIDE_ENV_VARS: tuple[str, ...] = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE")
 
 
 def normalize_source_network(source_vm_nic: dict[str, Any]) -> str | None:
@@ -274,35 +279,148 @@ def hyperv_smb_max_channels(provider_data: dict[str, Any]) -> str | None:
     return str(py_config["smb_max_channels"])
 
 
-def generate_ca_cert_file(provider_fqdn: str, cert_file: Path, port: int = 443) -> Path:
-    """Fetch CA certificate from provider FQDN and save to file.
+def _extract_pem_certificates(raw_text: str) -> list[str]:
+    """Extract clean PEM-encoded certificate blocks from raw text.
 
     Args:
-        provider_fqdn (str): Fully qualified domain name of the provider.
-        cert_file (Path): Path where the certificate will be saved.
+        raw_text (str): Raw text containing zero or more PEM certificates.
+
+    Returns:
+        list[str]: Extracted PEM certificate blocks in appearance order.
+    """
+    return _PEM_CERT_PATTERN.findall(raw_text)
+
+
+def _extract_url_port(url: str, default: int = 443) -> int:
+    """Extract the TCP port from a URL, falling back to the given default.
+
+    Args:
+        url (str): Endpoint URL (with or without scheme).
+        default (int): Default port when the URL does not specify one.
+
+    Returns:
+        int: Parsed port number or ``default``.
+    """
+    parsed = urlparse(url if "://" in url else f"https://{url}")
+    return parsed.port or default
+
+
+def generate_ca_cert_file(provider_fqdn: str, cert_file: Path, port: int = 443) -> Path:
+    """Fetch PEM CA certificates from provider FQDN and save to file.
+
+    Args:
+        provider_fqdn (str): Fully qualified domain name or IP address of the provider.
+        cert_file (Path): Path where the certificate chain will be saved.
         port (int): Port to connect to (default: 443 for HTTPS).
 
     Returns:
         Path: Path to the certificate file.
 
     Raises:
-        ValueError: If the certificate cannot be fetched or is invalid.
+        ValueError: If no valid PEM certificates can be extracted from the endpoint.
     """
+    if ":" in provider_fqdn and not provider_fqdn.startswith("["):
+        target = f"[{provider_fqdn}]:{port}"
+    else:
+        target = f"{provider_fqdn}:{port}"
+
     cert = check_output(
-        [
-            "/bin/sh",
-            "-c",
-            f"openssl s_client -connect {provider_fqdn}:{port} -showcerts < /dev/null",
-        ],
+        ["openssl", "s_client", "-connect", target, "-showcerts"],
+        stdin=DEVNULL,
         stderr=STDOUT,
     )
 
-    # Validate certificate data
-    if b"BEGIN CERTIFICATE" not in cert:
-        raise ValueError(f"Failed to download valid certificate from {provider_fqdn}")
+    pem_blocks = _extract_pem_certificates(raw_text=cert.decode("utf-8", errors="replace"))
+    if not pem_blocks:
+        raise ValueError(f"Failed to download valid certificate from {provider_fqdn}:{port}")
 
-    cert_file.write_bytes(cert)
+    cert_file.write_text("\n".join(pem_blocks) + "\n", encoding="utf-8")
     return cert_file
+
+
+def _collect_pem_certificates_from_path(ca_path: Path) -> list[str]:
+    """Collect PEM-encoded certificate blocks from a CA file or directory.
+
+    Args:
+        ca_path (Path): Path to a PEM certificate file or a directory of PEM files.
+
+    Returns:
+        list[str]: Extracted PEM certificate blocks in deterministic order.
+    """
+    if ca_path.is_file():
+        return _extract_pem_certificates(raw_text=ca_path.read_text(encoding="utf-8", errors="replace"))
+    if not ca_path.is_dir():
+        return []
+
+    pem_blocks: list[str] = []
+    seen_files: set[Path] = set()
+    for entry in sorted(ca_path.iterdir()):
+        if not entry.is_file():
+            continue
+        resolved = entry.resolve()
+        if resolved in seen_files:
+            continue
+        seen_files.add(resolved)
+        pem_blocks.extend(_extract_pem_certificates(raw_text=entry.read_text(encoding="utf-8", errors="replace")))
+    return pem_blocks
+
+
+def build_ca_bundle_file(cert_file: Path, bundle_file: Path) -> Path:
+    """Build a CA bundle combining trusted base CA certificates with a provider certificate file.
+
+    When ``REQUESTS_CA_BUNDLE``, ``CURL_CA_BUNDLE``, or ``SSL_CERT_FILE`` is set, the first
+    configured override path (PEM file or directory) is used as the sole base trust store
+    (matching Requests precedence) rather than appending default public roots. Otherwise,
+    Requests' and OpenSSL's default CA bundles form the base trust store.
+
+    Args:
+        cert_file (Path): Path to the provider's PEM certificate file.
+        bundle_file (Path): Destination path for the combined CA bundle.
+
+    Returns:
+        Path: Path to the written CA bundle file.
+
+    Raises:
+        ValueError: If ``cert_file`` contains no valid PEM certificates, or if a configured
+            CA bundle override environment variable does not point to an existing file or
+            directory containing valid PEM certificates.
+    """
+    provider_pem_blocks = _extract_pem_certificates(raw_text=cert_file.read_text(encoding="utf-8", errors="replace"))
+    if not provider_pem_blocks:
+        raise ValueError(f"No valid PEM certificates found in {cert_file}")
+
+    override_env = next(
+        ((env_var, env_path) for env_var in _CA_BUNDLE_OVERRIDE_ENV_VARS if (env_path := os.environ.get(env_var))),
+        None,
+    )
+    pem_blocks: list[str] = []
+    if override_env is not None:
+        env_var, env_path = override_env
+        override_path = Path(env_path)
+        if not (override_path.is_file() or override_path.is_dir()):
+            raise ValueError(f"{env_var} points to a non-existent or unsupported CA path: {override_path}")
+        override_pem_blocks = _collect_pem_certificates_from_path(ca_path=override_path)
+        if not override_pem_blocks:
+            raise ValueError(f"{env_var} contains no valid PEM certificates: {override_path}")
+        pem_blocks.extend(override_pem_blocks)
+    else:
+        seen_paths: set[Path] = set()
+        for raw_path in (requests.utils.DEFAULT_CA_BUNDLE_PATH, ssl.get_default_verify_paths().cafile):
+            if not raw_path:
+                continue
+            candidate = Path(raw_path)
+            if not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            pem_blocks.extend(_collect_pem_certificates_from_path(ca_path=resolved))
+
+    pem_blocks.extend(provider_pem_blocks)
+    deduped_blocks = list(dict.fromkeys(pem_blocks))
+    bundle_file.write_text("\n".join(deduped_blocks) + "\n", encoding="utf-8")
+    return bundle_file
 
 
 def _fetch_and_store_cacert(
@@ -749,10 +867,15 @@ def create_source_provider(
 
         # Add CA certificate for SSL verification
         if not insecure:
+            openstack_port = _extract_url_port(url=source_provider_data_copy["api_url"])
             cert_file = _fetch_and_store_cacert(
-                source_provider_data_copy, secret_string_data, tmp_dir, session_uuid, ca_cert_key
+                source_provider_data_copy, secret_string_data, tmp_dir, session_uuid, ca_cert_key, port=openstack_port
             )
-            provider_args["ca_file"] = str(cert_file)
+            sdk_ca_bundle = build_ca_bundle_file(
+                cert_file=cert_file,
+                bundle_file=cert_file.with_name(f"{cert_file.stem}_bundle.crt"),
+            )
+            provider_args["ca_file"] = str(sdk_ca_bundle)
         else:
             provider_args["insecure"] = insecure
 

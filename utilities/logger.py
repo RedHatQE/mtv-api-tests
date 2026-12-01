@@ -1,13 +1,27 @@
+from __future__ import annotations
+
+import html
+import json
 import logging
 import multiprocessing
 import re
 import shutil
+import threading
+from collections.abc import Iterable
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from typing import Optional
 
 from simple_logger.logger import DuplicateFilter, RedactingFilter, WrapperLogFormatter
 
+from utilities.data_collector import redact_secret
+
 LOGGER = logging.getLogger(__name__)
+
+_REDACTED_VALUE = "***"
+
+_REGISTERED_SECRETS_LOCK = threading.Lock()
+_registered_secrets: tuple[str, ...] = ()
+_registered_bounded_patterns: tuple[re.Pattern[str], ...] = ()
 
 # Credential keys whose value must never reach the console or the log file. simple_logger ships the
 # redaction filter, so masking belongs on the handlers every record passes through - not in the
@@ -23,15 +37,139 @@ _ASSIGNMENT_LOG_KEYS: list[str] = [
     "secret",
     "token",
     "api_key",
+    "api-key",
     "apikey",
     "authorization",
 ]
+# Minimum length for unrestricted literal substring registration; shorter values (such as "a" or
+# "123") use bounded-token matching so they are still masked without corrupting unrelated words.
+_MIN_REGISTERED_SECRET_LEN = 4
+# Common credential keywords that must use bounded-token matching rather than global literal
+# substring replacement, preventing ordinary compound identifiers from being corrupted.
+_EXCLUDED_LITERAL_SECRETS: frozenset[str] = frozenset({*_ASSIGNMENT_LOG_KEYS, "pass"})
 # "Authorization: Bearer <jwt>" and "Authorization: Basic <base64>" put the credential after the
 # scheme, but a bare "basic" is ordinary prose ("basic pod info"), so only bearer stands alone.
 _PREFIX_LOG_PATTERNS: list[str] = [
     r"(?P<label>\bauthorization\b\W+(?:bearer|basic)\s+)\S+",
     r"(?P<label>\bbearer\s+)\S+",
+    r"(?P<label>--(?:password|passphrase|token|secret|api-key)\s+)\S+",
+    r"(?P<label>https?://[^/\s:@]+:)[^@\s/]+(?=@)",
 ]
+_COMPILED_PREFIX_LOG_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern, flags=re.IGNORECASE) for pattern in _PREFIX_LOG_PATTERNS
+)
+# Value forms matched after an assignment key. The scheme form comes first because "authorization"
+# is also an assignment key. Backslash-escaped quotes use non-greedy matching so adjacent escaped
+# fields stay intact, and unquoted values exclude '{' and '[' so nested JSON objects preserve their
+# structure while their inner credential values still get masked.
+_ASSIGNMENT_VALUE_PATTERN = (
+    r"(?:(?:bearer|basic)\s+\S+"
+    r"|[bBuUrR]{0,2}'(?:[^'\\]|\\.)*'"
+    r'|[bBuUrR]{0,2}"(?:[^"\\]|\\.)*"'
+    r'|\\"(?:[^"\\]|\\.)*?\\"'
+    r"|\\'(?:[^'\\]|\\.)*?\\'"
+    r"|&quot;(?:[^&]|&(?!quot;))*&quot;"
+    r"|&apos;(?:[^&]|&(?!apos;))*&apos;"
+    r"|[^\s,'\"{}\[\]]+)"
+)
+_COMPILED_ASSIGNMENT_LOG_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(
+        rf"((?:\\?['\"]|&quot;|&apos;)?{pattern}(?:\\?['\"]|&quot;|&apos;)?\s*[:=]\s*){_ASSIGNMENT_VALUE_PATTERN}",
+        flags=re.IGNORECASE,
+    )
+    for pattern in _ASSIGNMENT_LOG_KEYS
+)
+
+
+def _secret_variants(secret: str) -> tuple[str, ...]:
+    """Return raw and escaped string representations of a secret.
+
+    Args:
+        secret (str): Raw secret string.
+
+    Returns:
+        tuple[str, ...]: Raw, HTML-escaped, backslash-escaped, Python-repr, and JSON-escaped forms.
+    """
+    return (
+        secret,
+        html.escape(secret, quote=True),
+        secret.replace("\\", "\\\\"),
+        repr(secret)[1:-1],
+        json.dumps(secret)[1:-1],
+    )
+
+
+def register_redacted_secrets(secrets: Iterable[str]) -> None:
+    """Register secret strings for redaction across logs and test reports.
+
+    Secrets shorter than ``_MIN_REGISTERED_SECRET_LEN`` (after stripping whitespace) or matching
+    common credential keywords in ``_EXCLUDED_LITERAL_SECRETS`` are compiled as bounded-token
+    patterns so standalone values are still masked without corrupting surrounding words. Longer
+    non-keyword secrets are registered for unrestricted literal replacement. For each secret, raw,
+    HTML-escaped, backslash-escaped, Python-repr, and JSON-escaped representations are stored
+    longest-first so longer secrets mask before shorter substrings.
+
+    Args:
+        secrets (Iterable[str]): Secret strings to register for masking.
+    """
+    literal_candidates: set[str] = set()
+    bounded_candidates: set[str] = set()
+    for secret in secrets:
+        stripped = secret.strip()
+        if not stripped:
+            continue
+        variants = _secret_variants(secret=secret)
+        if len(stripped) < _MIN_REGISTERED_SECRET_LEN or stripped.lower() in _EXCLUDED_LITERAL_SECRETS:
+            bounded_candidates.update(variants)
+        else:
+            literal_candidates.update(variants)
+
+    if not literal_candidates and not bounded_candidates:
+        return
+
+    with _REGISTERED_SECRETS_LOCK:
+        global _registered_secrets, _registered_bounded_patterns
+        if literal_candidates:
+            merged = set(_registered_secrets) | literal_candidates
+            _registered_secrets = tuple(sorted(merged, key=lambda value: (-len(value), value)))
+        if bounded_candidates:
+            existing_by_pattern = {pattern.pattern: pattern for pattern in _registered_bounded_patterns}
+            for variant in bounded_candidates:
+                regex_str = rf"(?<![A-Za-z0-9_]){re.escape(variant)}(?![A-Za-z0-9_])"
+                if regex_str not in existing_by_pattern:
+                    existing_by_pattern[regex_str] = re.compile(regex_str)
+            _registered_bounded_patterns = tuple(
+                existing_by_pattern[key] for key in sorted(existing_by_pattern, key=lambda value: (-len(value), value))
+            )
+
+
+def redact_credentials(text: str) -> str:
+    """Mask credential patterns and registered secrets in text.
+
+    Pattern-based redaction runs first so credential key names remain intact while their assigned
+    values are masked. Registered literal secrets are replaced next, followed by bounded-token
+    patterns for short and keyword-valued secrets.
+
+    Args:
+        text (str): Text that may contain credentials.
+
+    Returns:
+        str: Text with credential patterns and registered secrets masked.
+    """
+    for prefix_pattern in _COMPILED_PREFIX_LOG_PATTERNS:
+        text = prefix_pattern.sub(r"\g<label>*****", text)
+    for assignment_pattern in _COMPILED_ASSIGNMENT_LOG_PATTERNS:
+        text = assignment_pattern.sub(r"\1*****", text)
+
+    with _REGISTERED_SECRETS_LOCK:
+        registered = _registered_secrets
+        bounded_patterns = _registered_bounded_patterns
+
+    for secret in registered:
+        text = redact_secret(text=text, secret=secret)
+    for bounded_pattern in bounded_patterns:
+        text = bounded_pattern.sub(_REDACTED_VALUE, text)
+    return text
 
 
 class _CredentialRedactingFilter(RedactingFilter):
@@ -44,25 +182,35 @@ class _CredentialRedactingFilter(RedactingFilter):
             msg (str): Rendered log message.
 
         Returns:
-            str: The message with credential values replaced by ``*****``.
+            str: The message with credential values replaced.
         """
-        for pattern in _PREFIX_LOG_PATTERNS:
-            msg = re.sub(pattern, r"\g<label>*****", msg, flags=re.IGNORECASE)
-        for pattern in _ASSIGNMENT_LOG_KEYS:
-            # Optional quotes on both sides, because repr and JSON forms quote the key and the value.
-            # A quoted value is consumed whole, so a multi-word value inside quotes cannot keep its
-            # tail after the first space. Each quote style is matched on its own, because a single
-            # class allowing either quote would end a double-quoted value at an apostrophe inside it
-            # and leak the rest. The scheme form comes first because "authorization" is also an
-            # assignment key: without it the scheme word survives as a value.
-            msg = re.sub(
-                rf"(['\"]?{pattern}['\"]?\s*[:=]\s*)"
-                rf"(?:(?:bearer|basic)\s+\S+|'[^']*'|\"[^\"]*\"|[^\s,'\"]+)",
-                r"\1*****",
-                msg,
-                flags=re.IGNORECASE,
-            )
-        return msg
+        return redact_credentials(msg)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Redact credentials from a log record's message, exception, and stack info.
+
+        Args:
+            record (logging.LogRecord): Log record passing through the handler.
+
+        Returns:
+            bool: Always True so the sanitized record continues to be emitted.
+        """
+        if record.args:
+            record.msg = self.redact(record.getMessage())
+            record.args = None
+        else:
+            record.msg = self.redact(str(record.msg))
+
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.redact(logging.Formatter().formatException(record.exc_info))
+            record.exc_info = None
+        elif isinstance(record.exc_text, str):
+            record.exc_text = self.redact(record.exc_text)
+
+        if isinstance(record.stack_info, str):
+            record.stack_info = self.redact(record.stack_info)
+
+        return True
 
 
 def setup_logging(log_level: int, log_file: str = "/tmp/pytest-tests.log") -> QueueListener:

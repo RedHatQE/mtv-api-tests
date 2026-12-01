@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import abc
 from logging import Logger
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from ocp_resources.provider import Provider
 from simple_logger.logger import get_logger
@@ -82,6 +82,20 @@ def supports_ipv6_migration(provider_data: dict[str, Any]) -> bool:
 
 
 class BaseProvider(abc.ABC):
+    # Class-level post-migration check capabilities owned by concrete provider subclasses.
+    PROVIDER_CHECK_PREFIX: ClassVar[str | None] = None
+    EXCLUDED_POST_MIGRATION_CHECKS: ClassVar[frozenset[str]] = frozenset()
+    SUPPORTS_SSL_CHECK: ClassVar[bool] = False
+    SUPPORTS_STATIC_IP_CHECK: ClassVar[bool] = False
+    renders_network_name_template: ClassVar[bool] = False
+    _REGISTERED_PROVIDER_CHECK_PREFIXES: ClassVar[set[str]] = set()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Register any provider-scoped post-migration check prefix declared by a subclass."""
+        super().__init_subclass__(**kwargs)
+        if cls.PROVIDER_CHECK_PREFIX is not None:
+            BaseProvider._REGISTERED_PROVIDER_CHECK_PREFIXES.add(cls.PROVIDER_CHECK_PREFIX)
+
     # Unified Representation of a VM of All Provider Types
     VIRTUAL_MACHINE_TEMPLATE: dict[str, Any] = {
         "id": "",
@@ -125,10 +139,39 @@ class BaseProvider(abc.ABC):
     def __exit__(self, exc_type, exc_val, exc_tb):
         return
 
-    @property
-    def renders_network_name_template(self) -> bool:
-        """Whether this source provider's Forklift adapter renders the Plan networkNameTemplate."""
-        return False
+    @classmethod
+    def is_post_migration_check_applicable(
+        cls,
+        check_name: str,
+        provider_check_prefixes: tuple[str, ...] | None = None,
+    ) -> bool:
+        """Report whether a post-migration ``test_check_*`` method applies to this provider.
+
+        Args:
+            check_name (str): Unparametrized ``test_check_*`` method name.
+            provider_check_prefixes (tuple[str, ...] | None): All provider-scoped
+                ``test_check_<provider>_`` prefixes declared across registered providers;
+                defaults to the prefixes auto-registered via ``__init_subclass__``.
+
+        Returns:
+            bool: ``True`` if the check applies to this provider, ``False`` to deselect it.
+        """
+        prefixes = (
+            provider_check_prefixes
+            if provider_check_prefixes is not None
+            else tuple(BaseProvider._REGISTERED_PROVIDER_CHECK_PREFIXES)
+        )
+        if check_name in cls.EXCLUDED_POST_MIGRATION_CHECKS:
+            return False
+        if check_name == "test_check_provider_ssl":
+            return cls.SUPPORTS_SSL_CHECK
+        if check_name == "test_check_static_ip_preservation":
+            return cls.SUPPORTS_STATIC_IP_CHECK
+        if check_name == "test_check_network_name_template":
+            return cls.renders_network_name_template
+        if prefixes and check_name.startswith(prefixes):
+            return cls.PROVIDER_CHECK_PREFIX is not None and check_name.startswith(cls.PROVIDER_CHECK_PREFIX)
+        return True
 
     @abc.abstractmethod
     def connect(self) -> Any:

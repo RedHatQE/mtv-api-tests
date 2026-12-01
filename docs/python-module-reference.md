@@ -16,15 +16,16 @@ Most test authors never import these modules directly. They consume them through
 | `utilities/utils.py` | cluster client, provider loading, provider CRs, config coercion | `get_cluster_client()`, `load_source_providers()`, `create_source_provider()`, `get_value_from_py_config()` |
 | `utilities/resources.py` | tracked creation of every OpenShift/MTV resource | `create_and_store_resource()`, `unregister_teardown_resource()`, `get_or_create_namespace()` |
 | `utilities/mtv_migration.py` | storage maps, network maps, plans, migrations | `get_storage_migration_map()`, `get_network_migration_map()`, `create_plan_resource()`, `execute_migration()`, `wait_for_migration_complate()` |
-| `utilities/post_migration.py` | end-to-end and focused VM validation | `check_vms()` plus the `check_*` / `verify_*` helpers |
-| `utilities/guest_ip_mode.py` | per-network guest IP mode verification on migrated VMs: `dhcp` (Windows and Linux) and `none` (Linux only); NetworkMap and DNS-data checks for overrides. `preserve` is verified by `check_static_ip_preservation()` | `verify_network_ip_modes()`, `verify_network_map_network_ip_mode()`, `verify_preserve_mode_dns_data()` |
+| `utilities/post_migration.py` | migrated VM record collection and focused `verify_*` / `check_*` validators | `MigratedVmRecord`, `collect_migrated_vm_records()`, 25 `verify_*` helpers plus per-VM `check_*` functions |
+| `utilities/post_migration_checks.py` | reusable post-migration test mixin with cached VM record lookup | `PostMigrationChecksMixin` (24 shared `test_check_*` methods) |
+| `utilities/guest_ip_mode.py` | per-network guest IP mode verification on migrated VMs: `dhcp` (Windows and Linux) and `none` (Linux only); NetworkMap and DNS-data checks for overrides. `preserve` is verified by `check_static_ip_preservation()` | `verify_linux_none_ip_mode()`, `verify_linux_dhcp_ip_mode()`, `verify_windows_dhcp_ip_mode()`, `verify_network_map_network_ip_mode()`, `verify_preserve_mode_dns_data()` |
 | `utilities/copyoffload_migration.py` | copy-offload orchestration and XCOPY verification | `execute_copyoffload_migration()`, `verify_xcopy_used()`, `verify_populator_throttling()`, `verify_dedicated_migration_host()` |
 | `utilities/deep_inspection.py` | Deep Inspection `Conversion` CR lifecycle | `create_conversion_resource()`, `wait_for_conversion_complete()`, `verify_di_results()` |
 | `utilities/shared_disk.py` | shared-disk verification on migrated VMs | `verify_shared_disk_data()`, `label_shared_disk_on_source_windows()`, `verify_shared_disk_data_windows()` |
 | `utilities/aap.py` | AWX/AAP deployment for hook tests | `deploy_awx_via_helm()`, `create_awx_job_template()`, `teardown_awx()` |
 | `utilities/hooks.py` | Forklift `Hook` CR creation and failure validation | `create_hook_if_configured()`, `validate_hook_failure_and_check_vms()` |
 | `utilities/provider_inventory.py` | Forklift inventory refresh and clone waits | `wait_for_cloned_vms_in_forklift_inventory()`, `validate_source_vms_exist()` |
-| `utilities/pytest_utils.py` | failure data collection, session teardown, JUnit enrichment | `collect_created_resources()`, `session_teardown()`, `enrich_junit_xml()` |
+| `utilities/pytest_utils.py` | failure data collection, session teardown, secret collection, report/JUnit redaction, JUnit enrichment | `collect_created_resources()`, `session_teardown()`, `collect_configured_secrets()`, `sanitize_test_report()`, `sanitize_junit_xml()`, `enrich_junit_xml()` |
 | `utilities/data_collector.py` | the run's artifact directory, artifact-name timestamps and secret redaction, shared by every artifact writer | `configure_data_collector_path()`, `data_collector_path()`, `utc_timestamp()`, `redact_secret()` |
 | `utilities/cluster_state.py` | bounded, never-raising cluster snapshots for failures and the session-start baseline | `dump_cluster_state()`, `write_session_baseline()` |
 | `utilities/ssh_utils.py` | SSH into migrated VMs via `virtctl` port-forward plus `python-rrmngmnt` | `VMSSHConnection`, `SSHConnectionManager`, `create_vm_ssh_connection()` |
@@ -44,7 +45,13 @@ supported source type, and `create_source_cnv_vms()` builds the target VMs from 
 
 Other public helpers: `resolve_providers_json_path()`, `generate_class_hash_prefix()`, `gen_network_map_list()`, `get_per_nic_networks()`, `populate_vm_ids()`,
 `extract_vm_from_plan()`, `get_cluster_version()`, `get_cluster_version_str()`, `get_mtv_version()`, `has_mtv_minimum_version()`, `delete_all_vms()`, `generate_ca_cert_file()`,
-`background()`, `restore_skip_clone_power_states()`.
+`build_ca_bundle_file()`, `background()`, `restore_skip_clone_power_states()`.
+
+`generate_ca_cert_file()` fetches a provider's certificate chain via `openssl s_client` and writes only clean PEM certificate blocks. `build_ca_bundle_file()` builds a
+deduplicated bundle combining the provider's PEM chain with a base trust store so `create_source_provider()` can pass it as `ca_file` for `OpenStackProvider` SDK TLS verification
+while keeping the Kubernetes `Provider` `Secret` (`cacert`/`ca.crt`) limited to the provider's clean PEM chain. When `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, or `SSL_CERT_FILE`
+is set, `build_ca_bundle_file()` uses the first configured override (a PEM file or CA directory) as the sole base trust store and raises `ValueError` if that path is missing or contains no valid PEM
+certificates; it uses `requests.utils.DEFAULT_CA_BUNDLE_PATH` and `ssl.get_default_verify_paths().cafile` only when no override variable is set.
 
 `restore_skip_clone_power_states()` puts shared `skip_clone` source VMs back to the power state recorded before plan setup changed it. It drains
 its list, so the setup-failure finalizer and the class teardown call never restore twice, and it attempts every VM before re-raising the first
@@ -69,7 +76,13 @@ tracking — required when a test archives and deletes a Plan mid-run.
 
 ### `utilities/logger.py`
 
-`setup_logging()` configures the suite logger; `separator()` prints a visual break between long-running phases.
+`setup_logging()` configures the queue-backed suite logger and attaches `_CredentialRedactingFilter` to both the console `StreamHandler` and the rotating file handler, redacting
+log messages (including lazy `%`-formatted `record.args`), `exc_info`/`exc_text` tracebacks, and `stack_info`. `register_redacted_secrets()` skips blank values and stores raw,
+HTML-escaped, backslash-escaped, Python-`repr`, and JSON-escaped forms sorted longest-first. Secrets shorter than 4 characters after stripping whitespace and bare credential
+keywords (`password`, `passphrase`, `secret`, `token`, `api_key`, `api-key`, `apikey`, `authorization`, and `pass`) are compiled into a separate bounded-pattern registry
+(`(?<![A-Za-z0-9_])<variant>(?![A-Za-z0-9_])`) instead of being discarded, while longer non-keyword secrets go into the standard literal registry. `redact_credentials()` applies
+credential prefix and assignment patterns first (masking with `*****`), then replaces registered literal secrets with `***`, and finally replaces bounded-pattern matches with
+`***`. `separator()` prints a visual break between long-running phases.
 
 ### `utilities/naming.py`
 
@@ -89,23 +102,35 @@ The module most test authors reuse first. It owns `StorageMap`, `NetworkMap`, `P
 | `create_plan_resource()` | build and deploy the `Plan`, including plan flags |
 | `execute_migration()` | create the `Migration` and poll it to completion |
 | `get_migration_for_plan()` | locate the `Migration` CR belonging to a `Plan` |
-| `wait_for_migration_complate()` | poll a migration, with an optional per-poll status callback and an unschedulable-VM fail-fast |
+| `wait_for_migration_complate()` | poll a migration, with an optional per-poll status callback plus unschedulable-VM and NotReady-node fail-fast probes |
 | `wait_for_dual_migration_completion()` | wait for two plans migrating concurrently |
 | `wait_for_concurrent_migration_execution()` | start several migrations and wait for all of them |
 | `get_plan_migration_status()` / `get_vm_suffix()` | status parsing helpers |
 | `resolve_pvc_name_template()` | resolve the per-provider PVC name template |
 | `verify_vm_disk_count()` | assert the migrated disk count matches the source |
 
-`wait_for_migration_complate()` polls `Plan` status every second until `Succeeded` or `Failed`, and additionally re-reads the destination
-`VirtualMachineInstance` objects of the plan's VMs every 30 seconds. When the scheduler reports `PodScheduled=False` with reason
-`Unschedulable` on the same VM for 3 consecutive checks, the wait raises `MigrationVmUnschedulableError` naming the VM and the raw
-scheduler message. The probe matches the destination names the plan reports plus each spec VM's resolved destination name (`targetName`, or the
-sanitised source name), keeps a consecutive count per VM, and runs only on non-terminal polls — a plan that reports `Failed` still raises
-`MigrationPlanExecError` carrying its status. On the poll that reports `Failed`, `wait_for_migration_complate()` first captures the failure
+`wait_for_migration_complate()` polls `Plan` status every second until `Succeeded` or `Failed`, and additionally runs two
+periodic fail-fast probes every 30 seconds on non-terminal polls:
+
+- **Unschedulable VM probe:** re-reads the destination `VirtualMachineInstance` objects of the plan's VMs. When the scheduler
+  reports `PodScheduled=False` with reason `Unschedulable` on the same VM for 3 consecutive checks, the wait raises
+  `MigrationVmUnschedulableError` naming the VM and the raw scheduler message. The probe matches the destination names the plan
+  reports plus each spec VM's resolved destination name (`targetName`, or the sanitised source name), keeps a consecutive count
+  per VM, and runs only on non-terminal polls — a plan that reports `Failed` still raises `MigrationPlanExecError` carrying its
+  status.
+- **Migration-pod node-health probe (`_confirm_migration_pod_node_ready()`):** lists active (non-`Succeeded`, non-`Failed`)
+  conversion pods belonging strictly to this plan (`plan=<uid>` and `migration=<uid>`) plus active destination VMIs for this plan's
+  VMs, and inspects only the specific `Node` hosting each pod or VMI (unrelated `NotReady` nodes never fail the plan). Consecutive
+  `NotReady` observations (`Ready` status != `"True"`) are counted per `(pod_name, node_name)` and reset if the pod finishes or
+  the node recovers to `Ready=True`. After 3 consecutive checks (~60-90 seconds), the wait captures failed-plan evidence and
+  raises `MigrationNodeNotReadyError` with plan, pod, node, status, reason, and message.
+
+On the poll that reports `Failed`, `wait_for_migration_complate()` first captures the failure
 evidence (see [Failure Evidence Dumps](troubleshooting-and-diagnostics.html#failure-evidence-dumps)): MTV deletes the failed objects before must-gather runs, so the
 plan's `Conversion` CRs are also re-read every 10 seconds while the plan waits and the last non-empty dump is written when the CR is already gone. The suite never frees
-destination node capacity, so a scheduler rejection is terminal: aborting after ~60-90 seconds
-is preferable to running to `plan_wait_timeout` (1 hour) for a VM that can never start.
+destination node capacity, so a scheduler rejection is terminal. For a hosting-node `NotReady` outage, aborting after 3 consecutive checks (~60-90 seconds) is a deliberate
+fail-fast tradeoff — a node could still recover after the third check, but stopping early with captured evidence is preferable to waiting for `plan_wait_timeout` (1 hour)
+while the migration stalls.
 
 ### `utilities/migration_utils.py`
 
@@ -198,24 +223,48 @@ cluster password out of every artifact.
 
 ### `utilities/post_migration.py`
 
-Validation of migrated VMs (2083 lines). `check_vms()` is the entry point used by `test_check_vms`; everything else is a focused check it composes. `verify_excluded_disks()` orchestrates the disk-exclusion verification (per-VM kept-disk loop plus the namespace PVC-count assertion) and delegates per-VM disk-identity verification to the vSphere provider module `libs.providers.vmware.verify_kept_disks_attached`, since exclude_disks uses vSphere bus addresses.
+Validation of migrated VMs. `collect_migrated_vm_records()` queries the source and destination providers once per VM in a plan and returns shallowly frozen `MigratedVmRecord` entries (`vm_config`, `source_vm`, `destination_vm`, `source_vm_data`, `destination_vm_name` — dataclass attributes cannot be reassigned, though nested dicts remain mutable). Focused `verify_*` functions consume those records (or plan/provider context) and aggregate per-VM failures across multi-VM plans so each validation runs as an independent pytest check instead of one monolithic call.
 
-| Area | Functions |
-| --- | --- |
-| Connectivity | `get_ssh_credentials_from_provider_config()`, `check_ssh_connectivity()`, `check_vm_command_output()` |
-| Compute | `check_cpu()`, `check_cpu_features()`, `check_memory()`, `check_vbs_status()` |
-| Boot/BIOS | `check_boot_configuration()`, `check_serial_preservation()` |
-| State | `check_vms_power_state()`, `check_false_vm_power_off()`, `check_guest_agent()`, `check_snapshots()`, `check_disconnected_nic_state()` |
-| Network | `check_network()`, `get_nic_by_mac()`, `get_all_destinations()`, `check_nic_name_preservation()`, `check_static_ip_preservation()` |
-| Storage | `check_storage()`, `check_pvc_names()`, `verify_data_integrity()`, `verify_luks_encryption()`, `verify_rdm_disk_bus_types()` |
-| Placement | `check_vm_node_placement()`, `check_vm_labels()`, `check_vm_affinity()`, `check_ssl_configuration()` |
+| Area | Plan-level `verify_*` functions | Underlying per-VM / feature helpers |
+| --- | --- | --- |
+| Provider SSL | `verify_provider_ssl_configuration()` | `check_ssl_configuration()` |
+| State and guest | `verify_vms_power_state()`, `verify_vms_guest_agent()`, `verify_rhv_false_vm_power_off()` | `check_vms_power_state()`, `check_guest_agent()`, `check_false_vm_power_off()` |
+| Connectivity | `verify_vms_ssh_connectivity()` | `get_ssh_credentials_from_provider_config()`, `check_ssh_connectivity()`, `get_vm_command_output()`, `check_vm_command_output()` |
+| Compute and VBS | `verify_vms_cpu()`, `verify_vms_memory()`, `verify_vms_cpu_features()`, `verify_windows_vbs_status()`, `verify_vms_instance_type()` | `check_cpu()`, `check_memory()`, `check_cpu_features()`, `check_vbs_status()`, `check_vm_instance_type()` |
+| Network and IP | `verify_vms_network()`, `verify_vms_network_names()`, `verify_vms_multus_network_name_form()`, `verify_vms_static_ip_preservation()`, `verify_vsphere_nic_name_preservation()`, `verify_vsphere_disconnected_nic_state()` | `check_network()`, `check_network_names()`, `is_multus_network_name_always_qualified()`, `check_vm_multus_network_name_form()`, `get_nic_by_mac()`, `get_all_destinations()`, `map_item_matches_source_network()`, `load_current_interfaces()`, `check_static_ip_preservation()`, `check_nic_name_preservation()`, `check_disconnected_nic_state()` |
+| Storage and PVC | `verify_vms_storage()`, `verify_vms_pvc_names()`, `verify_vsphere_disk_serials()` | `check_storage()`, `check_pvc_names()`, `verify_excluded_disks()`, `verify_data_integrity()`, `verify_luks_encryption()`, `verify_rdm_disk_bus_types()`, `verify_scsi_reservation()` |
+| Placement | `verify_vms_node_placement()`, `verify_vms_labels()`, `verify_vms_affinity()` | `check_vm_node_placement()`, `check_vm_labels()`, `check_vm_affinity()` |
+| vSphere metadata and DI | `verify_vsphere_snapshots()`, `verify_vsphere_serial_preservation()`, `verify_vsphere_boot_configuration()`, `verify_vsphere_warm_deep_inspection()` | `check_snapshots()`, `check_serial_preservation()`, `check_boot_configuration()` |
+
+`verify_excluded_disks()` orchestrates disk-exclusion verification (per-VM kept-disk loop plus the namespace PVC-count assertion) and delegates per-VM disk-identity checks to `libs.providers.vmware.verify_kept_disks_attached`, since `exclude_disks` uses vSphere bus addresses. `verify_vms_instance_type()` is called by `TestConvertorSettingsMigration.test_check_instance_type` in `tests/cold/test_convertor_settings.py` for plans whose VMs specify `instance_type`.
 
 Static-IP preservation applies to vSphere and Hyper-V sources and supports both Windows (`ipconfig /all`) and Linux (`nmcli device show`) guests.
 
 `check_ssh_connectivity()` waits for the guest to serve SSH sessions through the shared `_wait_for_ssh_connection()`
 retry (300s), because a freshly migrated guest accepts the port-forward tunnel before its OpenSSH server is ready.
 `check_vbs_status()` retries the DeviceGuard query itself in the same window, since a guest that answered a probe can
-still refuse the next session.
+still refuse the next session or drop the channel mid-command (`rc=-1`, no exit status received).
+
+### `utilities/post_migration_checks.py`
+
+Provides `PostMigrationChecksMixin`, inherited by migration test classes to attach 24 shared `test_check_*` methods without duplicating boilerplate, together with the collection-time gating and ordering helpers called by `pytest_collection_modifyitems` in `conftest.py`:
+
+- `_get_migrated_vm_records()` calls `collect_migrated_vm_records()` once per plan and stores the `MigratedVmRecord` list in the `migrated_vm_records_cache` fixture in `conftest.py` (scoped to each `class_plan_config` parametrization, keyed by `(id(plan), plan["_vm_target_namespace"], tuple((vm["name"], resolve_destination_vm_name(vm)) for vm in plan["virtual_machines"]))`, caching collection failures as `None` so sibling checks fail fast, and cleared automatically on teardown).
+- `_get_plan_targets()` returns `[(prepared_plan, self.storage_map, self.network_map, getattr(self, "plan_resource", None))]` by default. Dual-plan copy-offload classes override it to validate both plans; `_run_for_plan_targets()` collects failures across targets so a failure in plan 1 does not skip plan 2.
+- `_ensure_vms_migrated()` skips checks when a class sets `should_check_vms = False` (used by hook tests when a pre-hook fails before VM migration).
+- `check_warm_deep_inspection` defaults to `False`. `test_check_vsphere_warm_deep_inspection` is collected only when both `plan.get("warm_migration", False)` is truthy and the test class sets `check_warm_deep_inspection = True` (opt-in on the 8 warm classes that attach `create_di_capture_callback()`).
+- The 24 shared methods map 1-to-1 to the `verify_*` helpers in `utilities/post_migration.py` (scenario-specific helpers `verify_vms_instance_type()` and `verify_vms_network_names()` are called by `TestConvertorSettingsMigration` and `TestColdMigrationComprehensive`). Methods scoped to one provider or OS carry that prefix in their name: `test_check_vsphere_*`, `test_check_rhv_*`, `test_check_windows_*`.
+- `deselect_inapplicable_post_migration_checks()` and `order_post_migration_checks()` perform collection-time gating and ordering, delegating provider-specific check rules to concrete provider classes via `libs/providers/registry.py`.
+
+### `utilities/guest_ip_mode.py`
+
+Per-network guest IP mode verification for NetworkMap `networkIPMode` overrides (481 lines):
+
+- `verify_network_map_network_ip_mode()` checks that `NetworkMap.spec.map[].networkIPMode` matches the plan overrides before migration.
+- `verify_preserve_mode_dns_data()` verifies DNS metadata captured for `preserve`-mode networks.
+- `verify_linux_none_ip_mode()` checks Linux interfaces with `networkIPMode: none` have no IPv4 address or default route via `ip -j`.
+- `verify_linux_dhcp_ip_mode()` checks Linux interfaces with `networkIPMode: dhcp` obtained DHCP leases.
+- `verify_windows_dhcp_ip_mode()` checks Windows interfaces with `networkIPMode: dhcp` via `ipconfig /all`.
 
 ### `utilities/shared_disk.py`
 
@@ -261,7 +310,15 @@ Inventory-side waits that keep plan data consistent with Forklift's view: `force
 
 `is_dry_run()` (`--collect-only` / `--setup-plan`), `prepare_base_path()`, `setup_ai_analysis()` (rootcoz-backed failure analysis; disabled without `ROOTCOZ_SERVER_URL`),
 `collect_created_resources()` (writes the tracked resource inventory), `resolve_item_plan_config()` (a collected item's plan config, failing fast when a non-parametrized item has no
-`tests_params` entry), `teardown_resources()`, `session_teardown()`, `enrich_junit_xml()`.
+`tests_params` entry), `teardown_resources()`, `session_teardown()`, `collect_configured_secrets()` (collects secrets from cluster credentials, environment variables, `py_config`,
+VM `luks_passphrase`, and configured providers for `register_redacted_secrets()`, accepting optional `source_providers` so `clone_provider` secrets are also registered in pool
+mode; nested mappings such as `storage_secret_extra` and `COPYOFFLOAD_STORAGE_SECRET_EXTRA` only contribute values whose own key matches `password`, `passphrase`, `secret`,
+`token`, `api_key`, `apikey`, or `api-key`), `sanitize_test_report()` (redacts pytest test and collection reports, including captured sections, `wasxfail`, `longrepr`, and
+structured tracebacks, called from `pytest_runtest_makereport` and `pytest_collectreport`), `sanitize_junit_xml()` (parses the JUnit XML file, redacts element text, tails, and
+attributes in place, and writes UTF-8 bytes with an explicit `encoding="utf-8"` XML declaration before `enrich_junit_xml()`, skipping xdist workers with `workerinput` present so
+only the controller or single-process runner that owns `LogXML` rewrites the file), and `enrich_junit_xml()`. Both `sanitize_junit_xml()` and `enrich_junit_xml()` resolve
+`--junitxml` through `_resolve_junit_xml_path()` using pytest's `LogXML` expansion rules: `os.path.expanduser(os.path.expandvars(...))`, then
+`os.path.normpath(os.path.abspath(...))`.
 
 ### `utilities/must_gather.py`
 
@@ -273,9 +330,9 @@ disk-usage guard aborts gathers on nearly-full nodes while still exiting 0, so i
 worker nodes. Missing resources and the wrapper's specific resource API discovery failure return `False`; missing or invalid image metadata and other configuration/programming errors propagate.
 Standalone setup/call collector errors stay in the failing item's typed stash until the teardown wrapper yields to fixture finalizers.
 The pending-gather flush, resource inventory writing and configured cleanup run before the inner session-finish hooks yield,
-so xdist worker shutdown cannot interrupt them; the summary and enabled AI enrichment run after those hooks, and errors are
+so xdist worker shutdown cannot interrupt them; the summary, `sanitize_junit_xml()`, and enabled AI enrichment run after those hooks, and errors are
 re-raised at the end with earlier errors chained.
-Independent `finally` blocks also attempt temporary-directory removal, the summary and enabled AI enrichment despite inventory or teardown errors. Cleanup errors propagate with earlier errors chained. Both teardown and session-finish use modern `wrapper=True` hooks so ordinary fixture exceptions do not emit old-style pluggy teardown warnings. Inventory write failures are logged by the existing inventory helper.
+Independent `finally` blocks also attempt temporary-directory removal, the summary, `sanitize_junit_xml()`, and enabled AI enrichment despite inventory or teardown errors. Cleanup errors propagate with earlier errors chained. Both teardown and session-finish use modern `wrapper=True` hooks so ordinary fixture exceptions do not emit old-style pluggy teardown warnings. Inventory write failures are logged by the existing inventory helper.
 `collect_must_gather_for_item()`, `collect_class_must_gather()`, `collect_class_teardown_must_gather()`, `flush_pending_class_must_gathers()` and the
 `mark_class_pending_must_gather()` / `class_must_gather_collected()` / `mark_class_must_gather_collected()` documented state API attempt at most one successful gather per failing
 class-plan instance per worker. Operational failures stay pending for retry; artifacts are not guaranteed if retries fail. `class_plan_identity()` uses the Class collector node ID, class-scoped callspec indices and worker ID, shared across ordinary
@@ -341,7 +398,7 @@ Every custom exception lives in this one module, enforced by the `check-exceptio
 | --- | --- |
 | Provider and cluster | `MissingProvidersFileError`, `ProviderEmptyContentError`, `MtvOperatorNotInstalledError`, `ForkliftPodsNotRunningError`, `RemoteClusterAndLocalCluterNamesError` |
 | VM lifecycle | `VmNotFoundError`, `VmCloneError`, `VmMissingVmxError`, `VmBadDatastoreError`, `VmPipelineError`, `VmMigrationStepMismatchError`, `InvalidVMNameError` |
-| Migration | `MigrationNotFoundError`, `MigrationStatusError`, `MigrationPlanExecError`, `MigrationVmUnschedulableError` |
+| Migration | `MigrationNotFoundError`, `MigrationStatusError`, `MigrationPlanExecError`, `MigrationVmUnschedulableError`, `MigrationNodeNotReadyError` |
 | Guest access | `GuestCommandError`, `SSHConnectionSetupError`, `PowerShellCommandError`, `ConversionError` |
 | Suite lifecycle | `SessionTeardownError`, `ResourceNameNotStartedWithSessionUUIDError`, `OvirtMTVDatacenterNotFoundError`, `OvirtMTVDatacenterStatusError`, `MtvUpgradeError` |
 

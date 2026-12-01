@@ -268,6 +268,19 @@ are skipped entirely in dry-run mode.
 > **Note:** The `luks` keyword in that second rule is defensive only. No test in the repo registers a `luks` marker, and `luks` is not a registered marker in `pytest.ini`, so the
 > keyword currently matches nothing.
 
+### Collection-time post-migration check gating and ordering
+
+Migration classes inherit 24 shared `test_check_*` methods from `PostMigrationChecksMixin` (`utilities/post_migration_checks.py`). At the end of `pytest_collection_modifyitems`, `conftest.py` calls two collection helpers from `utilities/post_migration_checks.py` in both live and dry-run modes:
+
+1. **`deselect_inapplicable_post_migration_checks()`** removes `test_check_*` items that do not apply to the item's plan config (`_is_check_applicable_for_plan()`) or source provider (`is_post_migration_check_applicable_for_provider()` in `libs/providers/registry.py`, delegating to each concrete provider class in `libs/providers/<provider>.py`), and notifies pytest via `config.hook.pytest_deselected`.
+   - Plan gating deselects optional checks whose plan keys are absent (`target_node_selector`, `target_labels`, `target_affinity`, `pvc_name_template`, `network_name_template`, `enable_nested_virtualization: False`, `preserve_static_ips`, `guest_agent`, `add_nic` + `add_nic_start_connected: False`), requires both `plan.get("warm_migration", False)` and `check_warm_deep_inspection = True` on the test class for `test_check_vsphere_warm_deep_inspection` (opt-in on the 8 warm classes that attach `create_di_capture_callback()`), skips `test_check_ssh_connectivity` when `target_power_state` is explicitly `"off"`, skips `test_check_cpu` and `test_check_memory` when every VM sets `instance_type`, and keeps `test_check_windows_vbs_status` whenever `enable_nested_virtualization` is `False` unless authoritative VM config explicitly sets `win_os: False` for every VM (preserving the runtime OS check). Dual-plan copy-offload classes without a single `class_plan_config` deselect `_PLAN_OPTION_ONLY_CHECKS`.
+   - Provider gating delegates to concrete provider classes in `libs/providers/<provider>.py`: `test_check_provider_ssl` runs only on `vsphere`/`rhv`/`openstack`; `test_check_multus_network_name_form` skips `openstack`/`openshift`; `test_check_cpu`/`test_check_memory`/`test_check_storage`/`test_check_pvc_names` skip `ova`; `test_check_network` skips `ova`/`openshift`; nested-virtualization checks skip `openshift`; `test_check_static_ip_preservation` runs only on `vsphere`/`hyperv`; `test_check_network_name_template` runs only on providers with `renders_network_name_template = True` (`vsphere`); `test_check_vsphere_*` runs only on `vsphere`; and `test_check_rhv_*` runs only on `rhv`. In dry-run mode (where `source_provider_type` is unresolved), classes carrying a single provider marker (such as `@pytest.mark.ova` or `@pytest.mark.vsphere`) still apply that provider's gating.
+2. **`order_post_migration_checks()`** reorders items within each class (`item.parent`) because pytest collects inherited base-class methods before subclass methods. Within every class, items execute in four groups:
+   1. Non-`test_check_*` methods in definition order (setup, migration, and `test_verify_*` steps).
+   2. Subclass `test_check_xcopy*` methods in definition order.
+   3. Shared `PostMigrationChecksMixin` methods in `POST_MIGRATION_CHECK_METHOD_NAMES` order.
+   4. Remaining subclass `test_check_*` methods in definition order (for example, `test_check_vm_disk_count`, `test_check_linux_none_ip_mode`, `test_check_linux_dhcp_ip_mode`, `test_check_instance_type`).
+
 Because these rules live in a hook rather than in module-level `skipif` markers, `-m warm` on an unsupported provider still collects the tests and reports them as skipped
 instead of deselecting them.
 
@@ -386,13 +399,22 @@ Dry-run still validates that your selection expression and configuration are syn
 ## Incremental semantics
 
 Most test classes in this repository are structured as a multi-step workflow: create the `StorageMap`, create the `NetworkMap`, create the `Plan`, execute the migration, then
-validate the migrated VMs.
+run post-migration `test_check_*` validations.
 
 That is why `incremental` matters so much here. The suite implements its own incremental behavior in `conftest.py`:
 
 ```python
+_INCREMENTAL_INDEPENDENT_PREFIXES: tuple[str, ...] = ("test_check_",)
+```
+
+```python
 # Incremental test support - track failures for class-based tests
-if "incremental" in item.keywords and rep.when == "call" and rep.failed:
+if (
+    "incremental" in item.keywords
+    and rep.when == "call"
+    and rep.failed
+    and not item_originalname(item=item).startswith(_INCREMENTAL_INDEPENDENT_PREFIXES)
+):
     item.parent._previousfailed = item
 ```
 
@@ -406,14 +428,11 @@ if "incremental" in item.keywords:
 
 In practice, that means:
 
-- The first real failure in an incremental class is the one you should focus on.
-- Later tests in the same class are converted to `xfail` with a message like `previous test failed (...)`.
-- This prevents a broken early step from creating a long tail of noisy follow-up failures.
+- If a setup or migration step (`test_create_*`, `test_migrate_*`, `test_verify_*`) fails, every later step in the class (including all `test_check_*` checks) is converted to `xfail` with `previous test failed (...)`.
+- If a post-migration `test_check_*` method fails, it does **not** set `_previousfailed`. Sibling `test_check_*` methods still run so you see every broken post-migration attribute in one run instead of stopping at the first check failure.
+- Failures are recorded only in the `call` phase; setup or teardown errors do not set `_previousfailed`.
 
-There is one important nuance: this implementation only records failures from the `call` phase. A setup or teardown error does not set `_previousfailed` the same way a call-phase
-failure does.
-
-> **Tip:** When an incremental class fails, start with the earliest failing step in the class. Later `xfail` results are usually downstream effects, not new root causes.
+> **Tip:** When an incremental class fails, check whether the earliest failure is a setup/migration step (which xfails everything after it) or one or more independent `test_check_*` methods (each reported directly as `FAILED`).
 
 ## xdist behavior
 
@@ -560,8 +579,8 @@ must-gather on failures.
 
 One more dependency deserves a warning, since it is easy to assume otherwise from the old configuration files you may have seen:
 
-> **Note:** `pytest-jira` is installed as a dependency and the repo ships a `jira.cfg.example` template, but `--jira` is **not** part of `addopts` and no test uses
-> `pytest.mark.jira`. If you want JIRA markers active, add `--jira` yourself and supply `jira.cfg`.
+> **Note:** `pytest-jira` is installed as a dependency and the repo ships a `jira.cfg.example` template, but `--jira` is **not** part of `addopts`.
+> `TestColdNetworkIpModeLinuxMigration.test_check_linux_dhcp_ip_mode` carries `@pytest.mark.jira("MTV-7040", run=False)`; pass `--jira` and supply `jira.cfg` if you want Jira status to skip open-bug checks.
 
 Finally, when you are assembling a complex selection expression:
 

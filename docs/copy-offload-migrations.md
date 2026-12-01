@@ -543,7 +543,7 @@ The four snapshot classes share `CopyoffloadSnapshotBase`, which adds one step b
 1. `test_create_snapshots_and_data_marker` powers the source VM on, waits for VMware guest info,
    creates `snapshots` snapshots named with the session UUID, and writes a data-integrity marker file
    over VMware Guest Operations.
-2. The standard `test_create_storagemap` through `test_check_vms` steps run.
+2. The standard `test_create_storagemap` through `test_migrate_vms`, `test_check_xcopy_used`, and inherited `test_check_*` steps (including `test_check_vm_disk_count` from `_CopyoffloadDiskCountChecksMixin`) run.
 3. `test_check_data_integrity` starts the migrated VM over SSH, reads the marker file back, compares it to what was written pre-migration, and stops the VM again.
 
 Snapshot VMs expect fallback, not acceleration: the shared base class calls `verify_xcopy_used()` with

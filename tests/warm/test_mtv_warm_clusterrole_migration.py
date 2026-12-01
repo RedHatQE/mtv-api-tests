@@ -12,7 +12,7 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
+from utilities.post_migration_checks import PostMigrationChecksMixin
 from utilities.utils import get_value_from_py_config, populate_vm_ids
 
 
@@ -188,7 +188,7 @@ class TestClusterroleWarmMtvMigration:
     ids=["MTV-3129-clusterrole-warm-with-scc"],
 )
 @pytest.mark.usefixtures("cleanup_migrated_vms")
-class TestClusterroleWarmWithSccMigration:
+class TestClusterroleWarmWithSccMigration(PostMigrationChecksMixin):
     """Warm migration to a remote cluster via a token provider succeeds once the forklift-controller SCC is bound (MTV-3129).
 
     Purpose/Regression:
@@ -330,28 +330,4 @@ class TestClusterroleWarmWithSccMigration:
             plan=self.plan_resource,
             target_namespace=target_namespace,
             cut_over=get_cutover_value(),
-        )
-
-    def test_check_vms(
-        self,
-        prepared_plan,
-        source_provider,
-        clusterrole_destination_ocp_provider,
-        source_provider_data,
-        target_namespace,
-        source_vms_namespace,
-        source_provider_inventory,
-        vm_ssh_connections,
-    ):
-        """Validate migrated VMs."""
-        check_vms(
-            plan=prepared_plan,
-            source_provider=source_provider,
-            destination_provider=clusterrole_destination_ocp_provider,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
-            source_provider_data=source_provider_data,
-            source_vms_namespace=source_vms_namespace,
-            source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=vm_ssh_connections,
         )
