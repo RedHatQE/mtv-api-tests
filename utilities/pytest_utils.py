@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import requests
 from dotenv import load_dotenv
 from keystoneauth1.exceptions.connection import ConnectionError as KeystoneConnectionError
+from kubernetes.dynamic.exceptions import DynamicApiError
 from ocp_resources.conversion import Conversion
 from ocp_resources.host import Host
 from ocp_resources.migration import Migration
@@ -22,6 +23,7 @@ from ocp_resources.pod import Pod
 from ocp_resources.provider import Provider
 from ocp_resources.secret import Secret
 from ocp_resources.storage_map import StorageMap
+from ocp_resources.user_defined_network import UserDefinedNetwork
 from ocp_resources.virtual_machine import VirtualMachine
 from openstack import exceptions as os_exc
 from pytest_testconfig import config as py_config
@@ -184,6 +186,7 @@ def teardown_resources(
     hosts = session_teardown_resources.get(Host.kind, [])
     secrets = session_teardown_resources.get(Secret.kind, [])
     network_attachment_definitions = session_teardown_resources.get(NetworkAttachmentDefinition.kind, [])
+    user_defined_networks = session_teardown_resources.get(UserDefinedNetwork.kind, [])
     networkmaps = session_teardown_resources.get(NetworkMap.kind, [])
     namespaces = session_teardown_resources.get(Namespace.kind, [])
     storagemaps = session_teardown_resources.get(StorageMap.kind, [])
@@ -357,6 +360,19 @@ def teardown_resources(
         LOGGER.error(
             f"There are some leftovers after tests are done, delete tests namespaces may fail. Leftovers: {leftovers}"
         )
+
+    # Deleted before namespaces: clean_up() tolerates an already-gone resource (e.g. via
+    # namespace cascade) by returning True, so cleaning this up first avoids relying on that.
+    for user_defined_network in user_defined_networks:
+        try:
+            udn_obj = UserDefinedNetwork(
+                name=user_defined_network["name"], namespace=user_defined_network["namespace"], client=ocp_client
+            )
+            if not udn_obj.clean_up(wait=True):
+                leftovers = append_leftovers(leftovers=leftovers, resource=udn_obj)
+        except DynamicApiError as exc:
+            LOGGER.error(f"Failed to cleanup UserDefinedNetwork {user_defined_network['name']}: {exc}")
+            leftovers.setdefault(UserDefinedNetwork.kind, []).append(user_defined_network)
 
     for namespace in namespaces:
         try:

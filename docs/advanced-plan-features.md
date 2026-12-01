@@ -309,6 +309,45 @@ In this project:
 > **Note:** `vm_target_namespace` and `multus_namespace` solve different problems. Use `vm_target_namespace` to choose
 > where migrated VMs land, and `multus_namespace` to choose where the test-created NetworkAttachmentDefinitions live.
 
+## UDN (User-Defined Network) target namespace
+
+Use the `tests/udn/` test classes to verify migration into a namespace whose primary network is an OVN-Kubernetes
+UserDefinedNetwork (UDN) instead of the cluster's default pod network.
+
+A UDN primary network is tied to its namespace at creation time: the `k8s.ovn.org/primary-user-defined-network`
+label cannot be added after the fact. Because `vm_target_namespace`'s automatic creation (above) does not set that
+label, the UDN test classes run a leading `test_create_udn_namespace` step before any method requests
+`prepared_plan`, calling `create_udn_target_namespace()` from `utilities/udn.py`:
+
+- Creates the namespace with the primary-UDN label plus a `Layer2UserDefinedNetwork` custom resource (`role:
+  Primary`) in it, and waits for the network's `NetworkReady` condition.
+- Derives the subnet from the namespace name instead of using one fixed value, so concurrent or repeated runs never
+  reuse the same subnet.
+- Because this step creates the namespace first, `prepared_plan`'s own `get_or_create_namespace()` call later in the
+  class finds it already exists and reuses it untouched — the UDN label is never overwritten or lost.
+
+The VM's network maps to the pod network through the suite's normal first-network default (no `network_map_overrides`
+needed); a UDN-labeled namespace resolves that to its primary UDN transparently. `test_check_vms` passes a
+`per_vm_extra_checks` callback that asserts the migrated VM's interface binding is `l2bridge` — the signal that
+distinguishes a genuine UDN migration from one that silently fell back to the regular pod network (both report a
+`pod`-type network destination, but only UDN uses `l2bridge` instead of `masquerade`).
+
+> **Warning:** A migration completing and the VM ending up `Running` is not sufficient evidence the UDN path is
+> healthy. Forklift's conversion pod calls back to the Forklift controller after every disk copy
+> (`pkg/controller/plan/kubevirt.go`); that callback can be affected by UDN routing in ways a bare pass does not
+> surface. Treat a pass as a smoke signal, not proof the callback behaved cleanly.
+
+> **Note:** `test_check_vms` passes `vm_ssh_connections=None` — `virtctl ssh`/port-forward are a documented platform
+> limitation for primary-UDN VMs (`l2bridge` binding), not a suite or Forklift gap. `TestUdnStaticIpMigration`
+> verifies static IP preservation via the guest-agent-reported interface IP instead.
+
+> **Note:** OVA is intentionally not covered by `tests/udn/` yet. Migrating an OVA VM into a UDN namespace currently
+> hangs rather than fails cleanly — the conversion pod's default route goes through the UDN interface and loses
+> connectivity to the Forklift controller ([MTV-3189](https://redhat.atlassian.net/browse/MTV-3189), status `New` as
+> of 2026-11-26, unassigned progress). This suite does not carry tests for known-broken paths, so no OVA UDN test
+> exists here — add `TestUdnColdMigrationOva` (same shape as the other provider classes, `@pytest.mark.ova`) once
+> MTV-3189 is confirmed fixed, either by the Jira status or by a manual run showing the migration completes.
+
 ## Node selectors, labels, and affinity
 
 These options control where the migrated VM runs and what metadata MTV applies to it.

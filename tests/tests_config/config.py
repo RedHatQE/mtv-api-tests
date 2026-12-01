@@ -194,6 +194,59 @@ tests_params: dict = {
             }
         },
     },
+    "test_udn_cold_migration": {
+        "virtual_machines": [
+            {"name": "mtv-tests-rhel8", "source_vm_power": "on", "guest_agent": True},
+        ],
+        "warm_migration": False,
+        "vm_target_namespace": f"mtv-udn-cold-{uuid.uuid4().hex[:6]}",
+        "multus_namespace": default_multus_namespace,  # Cross-namespace NAD access, needed since the VM lands in vm_target_namespace
+    },
+    "test_udn_static_ip_migration": {
+        "virtual_machines": [
+            {"name": "mtv-feature-rhel9-multi-nics", "source_vm_power": "on", "guest_agent": True},
+        ],
+        "warm_migration": False,
+        "preserve_static_ips": True,
+        # Matches the other preserve_static_ips plans below (default 120s is too tight for this
+        # VM's VMware Tools to repopulate guest info after a fresh clone's power-on).
+        "guest_agent_timeout": 600,
+        # mtv-tests-rhel8 (the original VM here) turned out unusable: virt-v2v's static-IP
+        # preservation needs an existing ifcfg/NetworkManager/DHCP-lease record on disk to know
+        # what to rewrite, and that VM has none for either of its static NICs (confirmed via its
+        # conversion pod log: "no nm config file name found" / "No lease found" for every static
+        # IP). mtv-feature-rhel9-multi-nics is the VM test_cold_migration_network_ip_mode_linux
+        # already proves this actually works on.
+        # The pod-mapped NIC must carry exactly one static IP: OVN-Kubernetes' primary-UDN
+        # persistent IPAM rejects a claim requesting two IPv4s on one interface (confirmed live —
+        # IPAMClaim status / ovnk-controlplane event: "layer2 network expects 1 IP(s), got 2:
+        # requested IPs family types must match network's IP family configuration"; the pod sandbox
+        # then fails CNI ADD forever and the VM never leaves Starting). So the single-static NIC
+        # VMMCDB112 (confirmed live via govc: 192.168.100.101) is mapped to pod here — not the
+        # static-multiple NIC VMMCDP101 (192.18.19.19/.29), which cannot work on a primary UDN at
+        # all. The DHCP NIC and the other single-static NIC go to ordinary Multus NADs.
+        # No network_ip_mode on the pod entry: Plan.Spec.PreserveStaticIPs alone already drives
+        # UDN static-IP injection (confirmed across every prior run), and the existing
+        # test_cold_migration_network_ip_mode_linux only ever sets network_ip_mode on multus
+        # entries — pairing it with a pod destination made the NetworkMap never reach Ready
+        # (Plan stuck on "Map.Network does not have Ready condition"), so it's intentionally
+        # omitted here.
+        # Order matters: resolve_network_map_overrides() assigns same-category NICs in discovery
+        # order (adapter order), so the first "static" entry below claims VM Network (adapter 2,
+        # single static IP) for multus, leaving the second "static" entry to claim VMMCDB112
+        # (adapter 4) for pod.
+        "network_map_overrides": [
+            {"source_ip_config": "static", "destination": {"type": "multus"}},
+            {"source_ip_config": "dhcp", "destination": {"type": "multus"}},
+            {"source_ip_config": "static-multiple", "destination": {"type": "multus"}},
+            {"source_ip_config": "static", "destination": {"type": "pod"}},
+        ],
+        # Matches VMMCDB112's real static IP (192.168.100.101) so Forklift's UdnStaticIPs
+        # validator (and OVN-K itself) accept it on the primary UDN.
+        "udn_subnet": "192.168.100.0/24",
+        "vm_target_namespace": f"mtv-udn-static-ip-{uuid.uuid4().hex[:6]}",
+        "multus_namespace": default_multus_namespace,  # Cross-namespace NAD access, needed since the VM lands in vm_target_namespace
+    },
     "test_copyoffload_thin_migration": {
         "virtual_machines": [
             {

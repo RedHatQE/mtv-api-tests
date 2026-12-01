@@ -15,6 +15,15 @@ if TYPE_CHECKING:
 
 LOGGER = get_logger(__name__)
 
+# Shared across every test-created namespace: restricted PSA (least-privilege default for
+# workload namespaces) and kubemacpool opt-out (VM MAC admission webhook would otherwise
+# conflict with test-managed MAC addresses).
+STANDARD_NAMESPACE_LABELS: dict[str, str] = {
+    "pod-security.kubernetes.io/enforce": "restricted",
+    "pod-security.kubernetes.io/enforce-version": "latest",
+    "mutatevirtualmachines.kubemacpool.io": "ignore",
+}
+
 
 def create_and_store_resource(
     client: "DynamicClient",
