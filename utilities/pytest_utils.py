@@ -24,7 +24,6 @@ from _pytest._code.code import (
 )
 from dotenv import load_dotenv
 from keystoneauth1.exceptions.connection import ConnectionError as KeystoneConnectionError
-from kubernetes.dynamic.exceptions import DynamicApiError
 from ocp_resources.conversion import Conversion
 from ocp_resources.host import Host
 from ocp_resources.migration import Migration
@@ -402,7 +401,7 @@ def teardown_resources(
             )
             if not udn_obj.clean_up(wait=True):
                 leftovers = append_leftovers(leftovers=leftovers, resource=udn_obj)
-        except DynamicApiError as exc:
+        except Exception as exc:
             LOGGER.error(f"Failed to cleanup UserDefinedNetwork {user_defined_network['name']}: {exc}")
             leftovers.setdefault(UserDefinedNetwork.kind, []).append(user_defined_network)
 
