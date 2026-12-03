@@ -214,6 +214,7 @@ def _check_udn_static_ip_via_guest_agent(
         return set(get_nic_by_mac(nics=destination_interfaces, mac_address=pod_mapped_mac)["ipAddresses"])
 
     reported_ips: set[str] = set()
+    sampler_last_error: str | None = None
     try:
         for reported_ips in TimeoutSampler(
             wait_timeout=_UDN_GUEST_AGENT_IP_TIMEOUT,
@@ -222,14 +223,17 @@ def _check_udn_static_ip_via_guest_agent(
         ):
             if expected_ips <= reported_ips:
                 break
-    except TimeoutExpiredError:
-        pass
+    except TimeoutExpiredError as exc:
+        # Surface the last exception the sampler retried through (API errors, MAC-not-yet-
+        # reported ValueError) — otherwise the assert below would show only an empty set.
+        sampler_last_error = repr(exc.last_exp) if exc.last_exp else None
 
     missing_ips = expected_ips - reported_ips
     assert not missing_ips, (
         f"VM '{destination_vm['name']}': static IP(s) {sorted(missing_ips)} missing from guest-agent-reported "
         f"addresses {sorted(reported_ips)} on interface (MAC {pod_mapped_mac}). "
-        f"network.kubevirt.io/addresses annotation on the VM template: {static_udn_ip_annotation!r}"
+        f"network.kubevirt.io/addresses annotation on the VM template: {static_udn_ip_annotation!r}. "
+        f"Sampler last error: {sampler_last_error!r}"
     )
 
 
