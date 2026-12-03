@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from ocp_resources.namespace import Namespace
 from ocp_resources.user_defined_network import Layer2UserDefinedNetwork
+from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from utilities.post_migration import _run_per_vm_check, get_nic_by_mac
 from utilities.resources import STANDARD_NAMESPACE_LABELS, create_and_store_resource
@@ -22,6 +23,12 @@ _UDN_PRIMARY_NAMESPACE_LABEL = "k8s.ovn.org/primary-user-defined-network"
 # Both ready conditions below are set immediately on creation in practice; this just bounds the
 # wait against a cluster that's slow to reconcile the UserDefinedNetwork.
 _UDN_NETWORK_READY_TIMEOUT = 120
+# The guest agent turns AgentConnected=True before it reports per-interface ipAddresses;
+# a check reading the VMI right after can race ahead of them (observed as an empty list on
+# a fast boot). cnv_vm.vmi is a fresh API read on every access, so retry until the expected
+# static IPs appear before asserting.
+_UDN_GUEST_AGENT_IP_TIMEOUT = 300
+_UDN_GUEST_AGENT_IP_RETRY = 10
 # ocp_resources' own UserDefinedNetwork.wait_for_network_ready() waits for a "NetworkReady"
 # condition this cluster's OVN-Kubernetes version never reports (confirmed against OCP 5.0.1 /
 # CNV 5.0.0): the real conditions it sets, both True immediately on creation, are these two.
@@ -189,11 +196,6 @@ def _check_udn_static_ip_via_guest_agent(
     cnv_vm = destination_vm.get("provider_vm_api")
     if cnv_vm is None:
         raise ValueError(f"destination_vm '{destination_vm.get('name')}' has no provider_vm_api")
-    # get_nic_by_mac expects "macAddress" (case/separator-insensitive); VMI interfaces report "mac".
-    destination_interfaces = [
-        {"macAddress": interface["mac"], "ipAddresses": interface.get("ipAddresses", [])}
-        for interface in cnv_vm.vmi.interfaces
-    ]
     # Forklift's UDN-static-IP injection (hasUDN && PreserveStaticIPs, vsphere/builder.go) writes
     # the requested static IP(s) into this annotation on the VM template before OVN-K assigns
     # anything. Surfacing its raw value distinguishes "Forklift never requested this IP"
@@ -204,8 +206,25 @@ def _check_udn_static_ip_via_guest_agent(
     annotations = cnv_vm.instance.spec.template.metadata.annotations or {}
     static_udn_ip_annotation = annotations.get("network.kubevirt.io/addresses")
 
-    destination_interface = get_nic_by_mac(nics=destination_interfaces, mac_address=pod_mapped_mac)
-    reported_ips = set(destination_interface["ipAddresses"])
+    def _reported_pod_interface_ips() -> set[str]:
+        destination_interfaces = [
+            {"macAddress": interface["mac"], "ipAddresses": interface.get("ipAddresses", [])}
+            for interface in cnv_vm.vmi.interfaces
+        ]
+        return set(get_nic_by_mac(nics=destination_interfaces, mac_address=pod_mapped_mac)["ipAddresses"])
+
+    reported_ips: set[str] = set()
+    try:
+        for reported_ips in TimeoutSampler(
+            wait_timeout=_UDN_GUEST_AGENT_IP_TIMEOUT,
+            sleep=_UDN_GUEST_AGENT_IP_RETRY,
+            func=_reported_pod_interface_ips,
+        ):
+            if expected_ips <= reported_ips:
+                break
+    except TimeoutExpiredError:
+        pass
+
     missing_ips = expected_ips - reported_ips
     assert not missing_ips, (
         f"VM '{destination_vm['name']}': static IP(s) {sorted(missing_ips)} missing from guest-agent-reported "
