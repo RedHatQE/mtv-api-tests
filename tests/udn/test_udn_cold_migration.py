@@ -28,19 +28,6 @@ if TYPE_CHECKING:
     from utilities.post_migration import MigratedVmRecordsCache
 
 
-@pytest.fixture(scope="class")
-def vm_ssh_connections() -> None:
-    """Override conftest.py's fixture of the same name: no SSH for primary-UDN VMs.
-
-    A VM bound to a primary UDN (l2bridge binding) cannot be reached via virtctl
-    ssh/port-forward — a documented OpenShift Virtualization platform limitation, not
-    a suite gap. Returning None here makes PostMigrationChecksMixin's SSH-dependent
-    checks (test_check_ssh_connectivity, test_check_static_ip_preservation) cleanly
-    no-op instead of attempting a connection that can never succeed.
-    """
-    return None
-
-
 class UdnColdMigrationBase(PostMigrationChecksMixin):
     """Shared setup for cold migrations into a UDN primary-network target namespace.
 
@@ -74,7 +61,7 @@ class UdnColdMigrationBase(PostMigrationChecksMixin):
             fixture_store=fixture_store,
             ocp_admin_client=ocp_admin_client,
             namespace_name=class_plan_config["vm_target_namespace"],
-            subnet=class_plan_config.get("udn_subnet"),
+            subnet=class_plan_config["udn_subnet"],
         )
         assert namespace_name == class_plan_config["vm_target_namespace"], "UDN namespace name mismatch"
 
@@ -149,7 +136,7 @@ class UdnColdMigrationBase(PostMigrationChecksMixin):
         """
         vms = [vm["name"] for vm in prepared_plan["virtual_machines"]]
         network_map_overrides = None
-        if prepared_plan.get("network_map_overrides"):
+        if prepared_plan["network_map_overrides"]:
             network_map_overrides = resolve_network_map_overrides(
                 network_map_overrides=prepared_plan["network_map_overrides"],
                 source_vms_data=prepared_plan["source_vms_data"],

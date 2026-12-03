@@ -107,7 +107,7 @@ def create_udn_target_namespace(
     return namespace.name
 
 
-def find_pod_mapped_interface(destination_vm: dict[str, Any]) -> dict[str, Any]:
+def _find_pod_mapped_interface(destination_vm: dict[str, Any]) -> dict[str, Any]:
     """Return the VM spec interface mapped to the pod (UDN) network, by name.
 
     Finds it by name (networks[].pod) rather than assuming it is interfaces[0]: a VM
@@ -139,7 +139,7 @@ def find_pod_mapped_interface(destination_vm: dict[str, Any]) -> dict[str, Any]:
     return pod_interfaces[0]
 
 
-def check_udn_static_ip_via_guest_agent(
+def _check_udn_static_ip_via_guest_agent(
     vm: dict[str, Any],
     destination_vm: dict[str, Any],
     source_vm_data: dict[str, Any],
@@ -172,7 +172,7 @@ def check_udn_static_ip_via_guest_agent(
         AssertionError: If a source static IP is missing from the destination interface's
             guest-agent-reported ipAddresses.
     """
-    pod_mapped_mac = find_pod_mapped_interface(destination_vm)["macAddress"]
+    pod_mapped_mac = _find_pod_mapped_interface(destination_vm)["macAddress"]
     expected_ips_by_mac: dict[str, set[str]] = {}
     for interface in source_vm_data.get("network_interfaces", []):
         for ip_config in interface.get("ip_addresses", []):
@@ -222,7 +222,7 @@ def _check_vm_udn_network_binding(destination_vm: dict[str, Any]) -> None:
     This distinguishes a migration that genuinely used the UDN from one that silently
     fell back to the default pod network while still reporting a pod-type destination.
     """
-    binding_name = find_pod_mapped_interface(destination_vm).get("binding", {}).get("name")
+    binding_name = _find_pod_mapped_interface(destination_vm).get("binding", {}).get("name")
     assert binding_name == "l2bridge", (
         f"VM '{destination_vm['name']}': expected UDN interface binding 'l2bridge', got {binding_name!r}"
     )
@@ -254,7 +254,7 @@ def verify_vms_udn_static_ip(records: list["MigratedVmRecord"]) -> None:
     _run_per_vm_check(
         records=records,
         check_name="check_udn_static_ip",
-        check_fn=lambda record: check_udn_static_ip_via_guest_agent(
+        check_fn=lambda record: _check_udn_static_ip_via_guest_agent(
             vm=record.vm_config,
             destination_vm=record.destination_vm,
             source_vm_data=record.source_vm_data,

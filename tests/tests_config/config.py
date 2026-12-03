@@ -203,6 +203,10 @@ tests_params: dict = {
             {"name": "mtv-tests-rhel8", "source_vm_power": "on", "guest_agent": True},
         ],
         "warm_migration": False,
+        # Explicit (empty/None) values so the tests read them with direct key access
+        # (controlled-config rule) instead of unguarded .get().
+        "network_map_overrides": [],
+        "udn_subnet": None,  # Derived automatically from the namespace name (see utilities/udn.py)
         "vm_target_namespace": f"mtv-udn-cold-{uuid.uuid4().hex[:6]}",
         "multus_namespace": default_multus_namespace,  # Cross-namespace NAD access, needed since the VM lands in vm_target_namespace
     },
