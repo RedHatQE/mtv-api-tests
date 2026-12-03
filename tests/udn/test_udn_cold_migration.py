@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from ocp_resources.network_map import NetworkMap
@@ -16,8 +16,8 @@ from utilities.mtv_migration import (
     get_network_migration_map,
     get_storage_migration_map,
 )
-from utilities.post_migration import check_vms
-from utilities.udn import check_udn_static_ip_via_guest_agent, create_udn_target_namespace, find_pod_mapped_interface
+from utilities.post_migration_checks import PostMigrationChecksMixin
+from utilities.udn import create_udn_target_namespace, verify_vms_udn_network_binding, verify_vms_udn_static_ip
 from utilities.utils import populate_vm_ids, resolve_network_map_overrides
 
 if TYPE_CHECKING:
@@ -25,42 +25,29 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
+    from utilities.post_migration import MigratedVmRecordsCache
 
 
-def _check_vm_udn_network_binding(vm: dict[str, Any], destination_vm: dict[str, Any]) -> None:
-    """Verify the migrated VM's pod-mapped interface uses the UDN-specific l2bridge binding.
+@pytest.fixture(scope="class")
+def vm_ssh_connections() -> None:
+    """Override conftest.py's fixture of the same name: no SSH for primary-UDN VMs.
 
-    A plain pod network uses the "masquerade" binding; Forklift only selects "l2bridge"
-    when the destination namespace's pod network resolves to a primary UserDefinedNetwork.
-    This distinguishes a migration that genuinely used the UDN from one that silently
-    fell back to the default pod network while still reporting a pod-type destination.
+    A VM bound to a primary UDN (l2bridge binding) cannot be reached via virtctl
+    ssh/port-forward — a documented OpenShift Virtualization platform limitation, not
+    a suite gap. Returning None here makes PostMigrationChecksMixin's SSH-dependent
+    checks (test_check_ssh_connectivity, test_check_static_ip_preservation) cleanly
+    no-op instead of attempting a connection that can never succeed.
     """
-    binding_name = find_pod_mapped_interface(destination_vm).get("binding", {}).get("name")
-    assert binding_name == "l2bridge", (
-        f"VM '{destination_vm['name']}': expected UDN interface binding 'l2bridge', got {binding_name!r}"
-    )
+    return None
 
 
-def _check_vm_static_ip(vm: dict[str, Any], destination_vm: dict[str, Any], source_vms_data: dict[str, Any]) -> None:
-    """Verify static IP preservation via the guest-agent-reported interface IP.
-
-    Scoped to the pod-mapped interface only: a VM can have other static-IP NICs
-    mapped to ordinary Multus NADs (a separate, already-proven preservation
-    mechanism unrelated to UDN) — checking those here would fail on a feature this
-    test isn't exercising, before ever reaching the interface that matters.
-    """
-    check_udn_static_ip_via_guest_agent(
-        vm=vm,
-        destination_vm=destination_vm,
-        source_vm_data=source_vms_data[vm["name"]],
-    )
-
-
-class UdnColdMigrationBase:
+class UdnColdMigrationBase(PostMigrationChecksMixin):
     """Shared setup for cold migrations into a UDN primary-network target namespace.
 
-    Provides the UDN namespace, storagemap, networkmap, and plan creation steps.
-    Subclasses select the source provider via markers and parametrized config.
+    Provides the UDN namespace, storagemap, networkmap, and plan creation steps, plus the
+    UDN-specific network-binding check. Subclasses select the source provider via markers and
+    parametrized config; standard post-migration checks (power state, guest agent, network,
+    storage, etc.) come from PostMigrationChecksMixin.
     """
 
     storage_map: StorageMap
@@ -250,54 +237,42 @@ class UdnColdMigrationBase:
             target_namespace=target_namespace,
         )
 
-    def test_check_vms(
+    def test_check_udn_network_binding(
         self,
         prepared_plan: dict[str, Any],
         source_provider: "BaseProvider",
         destination_provider: "OCPProvider",
-        source_provider_data: dict[str, Any],
-        source_vms_namespace: str,
+        source_vms_namespace: str | None,
         source_provider_inventory: "ForkliftInventory",
+        migrated_vm_records_cache: "MigratedVmRecordsCache",
     ) -> None:
-        """Validate migrated VMs over the UDN primary network.
+        """Verify every migrated VM's pod-mapped interface uses the UDN l2bridge binding.
+
+        A plain pod network uses the "masquerade" binding; Forklift only selects "l2bridge"
+        when the destination namespace's pod network resolves to a primary UserDefinedNetwork.
+        This distinguishes a migration that genuinely used the UDN from one that silently
+        fell back to the default pod network while still reporting a pod-type destination.
 
         Args:
             prepared_plan (dict[str, Any]): Test plan configuration with VM details.
             source_provider (BaseProvider): Source provider connection.
             destination_provider (OCPProvider): Destination provider connection.
-            source_provider_data (dict[str, Any]): Source provider configuration.
-            source_vms_namespace (str): Source VMs namespace.
+            source_vms_namespace (str | None): Source VMs namespace, or None.
             source_provider_inventory (ForkliftInventory): Source provider inventory.
+            migrated_vm_records_cache (MigratedVmRecordsCache): Per-parametrization cache for
+                collected migrated VM records.
 
         Raises:
-            AssertionError: If any VM validation checks fail.
+            AssertionError: If any migrated VM's pod-mapped interface binding isn't l2bridge.
         """
-        per_vm_extra_checks: list[Callable[[dict[str, Any], dict[str, Any]], None]] = [_check_vm_udn_network_binding]
-
-        if prepared_plan.get("preserve_static_ips"):
-            source_vms_data = prepared_plan["source_vms_data"]
-            per_vm_extra_checks.append(
-                lambda vm, destination_vm: _check_vm_static_ip(vm, destination_vm, source_vms_data)
-            )
-
-        # virtctl ssh/port-forward cannot reach a VM bound to a primary UDN (l2bridge binding):
-        # virt-api dials the VM's reported interface IP from the pod network, which only resolves
-        # for masquerade/passt bindings (kubevirt/kubevirt#18399). check_vms() treats
-        # vm_ssh_connections=None as "skip SSH-dependent checks" (see its power-off handling for
-        # the same pattern), so skip the fixture entirely rather than request a connection that
-        # can never succeed. Static IP preservation, when requested, is verified instead via
-        # _check_vm_static_ip above (guest-agent-reported IP, not SSH).
-        check_vms(
-            plan=prepared_plan,
+        self._run_records_check(
+            prepared_plan=prepared_plan,
             source_provider=source_provider,
             destination_provider=destination_provider,
-            source_provider_data=source_provider_data,
-            network_map_resource=self.network_map,
-            storage_map_resource=self.storage_map,
             source_vms_namespace=source_vms_namespace,
             source_provider_inventory=source_provider_inventory,
-            vm_ssh_connections=None,
-            per_vm_extra_checks=per_vm_extra_checks,
+            migrated_vm_records_cache=migrated_vm_records_cache,
+            check_fn=lambda records, _plan, _sm, _nm, _pr: verify_vms_udn_network_binding(records=records),
         )
 
 
@@ -314,6 +289,12 @@ class UdnColdMigrationBase:
     ids=["udn-cold-migration"],
 )
 @pytest.mark.incremental
+# Satisfies pytest's "function uses no fixture 'class_plan_config'" collection-time validation
+# for PostMigrationChecksMixin methods that don't request it (e.g. test_check_provider_ssl).
+# class_plan_config itself (not cleanup_migrated_vms, the sibling convention elsewhere) is used
+# here specifically because it has no side effect: unlike prepared_plan/cleanup_migrated_vms, it
+# can't create a namespace before test_create_udn_namespace's own UDN-labeled one exists.
+@pytest.mark.usefixtures("class_plan_config")
 class TestUdnColdMigration(UdnColdMigrationBase):
     """Cold-migrate a VM into a namespace whose primary network is a UserDefinedNetwork (UDN).
 
@@ -373,6 +354,7 @@ class TestUdnColdMigration(UdnColdMigrationBase):
     ids=["udn-static-ip-migration"],
 )
 @pytest.mark.incremental
+@pytest.mark.usefixtures("class_plan_config")  # see TestUdnColdMigration for why
 class TestUdnStaticIpMigration(UdnColdMigrationBase):
     """Cold-migrate a VM with a static IP into a primary-UDN namespace and verify the IP is preserved.
 
@@ -426,3 +408,41 @@ class TestUdnStaticIpMigration(UdnColdMigrationBase):
         guest-agent-reported addresses against the source VM's configured
         static IPs.
     """
+
+    def test_check_udn_static_ip(
+        self,
+        prepared_plan: dict[str, Any],
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        source_vms_namespace: str | None,
+        source_provider_inventory: "ForkliftInventory",
+        migrated_vm_records_cache: "MigratedVmRecordsCache",
+    ) -> None:
+        """Verify static IP preservation via the guest-agent-reported interface IP.
+
+        Scoped to the pod-mapped interface only: a VM can have other static-IP NICs
+        mapped to ordinary Multus NADs (a separate, already-proven preservation
+        mechanism unrelated to UDN) — checking those here would fail on a feature this
+        test isn't exercising, before ever reaching the interface that matters.
+
+        Args:
+            prepared_plan (dict[str, Any]): Test plan configuration with VM details.
+            source_provider (BaseProvider): Source provider connection.
+            destination_provider (OCPProvider): Destination provider connection.
+            source_vms_namespace (str | None): Source VMs namespace, or None.
+            source_provider_inventory (ForkliftInventory): Source provider inventory.
+            migrated_vm_records_cache (MigratedVmRecordsCache): Per-parametrization cache for
+                collected migrated VM records.
+
+        Raises:
+            AssertionError: If any migrated VM's pod-mapped interface is missing a static IP.
+        """
+        self._run_records_check(
+            prepared_plan=prepared_plan,
+            source_provider=source_provider,
+            destination_provider=destination_provider,
+            source_vms_namespace=source_vms_namespace,
+            source_provider_inventory=source_provider_inventory,
+            migrated_vm_records_cache=migrated_vm_records_cache,
+            check_fn=lambda records, _plan, _sm, _nm, _pr: verify_vms_udn_static_ip(records=records),
+        )

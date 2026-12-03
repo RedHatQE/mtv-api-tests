@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING, Any
 from ocp_resources.namespace import Namespace
 from ocp_resources.user_defined_network import Layer2UserDefinedNetwork
 
-from utilities.post_migration import get_nic_by_mac
+from utilities.post_migration import _run_per_vm_check, get_nic_by_mac
 from utilities.resources import STANDARD_NAMESPACE_LABELS, create_and_store_resource
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
+
+    from utilities.post_migration import MigratedVmRecord
 
 # OVN-Kubernetes label marking a namespace's primary network as a UserDefinedNetwork.
 # Forklift only checks the label's presence (pkg/apis/forklift/v1beta1/plan.go), not its value.
@@ -209,4 +211,52 @@ def check_udn_static_ip_via_guest_agent(
         f"VM '{destination_vm['name']}': static IP(s) {sorted(missing_ips)} missing from guest-agent-reported "
         f"addresses {sorted(reported_ips)} on interface (MAC {pod_mapped_mac}). "
         f"network.kubevirt.io/addresses annotation on the VM template: {static_udn_ip_annotation!r}"
+    )
+
+
+def _check_vm_udn_network_binding(destination_vm: dict[str, Any]) -> None:
+    """Verify the migrated VM's pod-mapped interface uses the UDN-specific l2bridge binding.
+
+    A plain pod network uses the "masquerade" binding; Forklift only selects "l2bridge"
+    when the destination namespace's pod network resolves to a primary UserDefinedNetwork.
+    This distinguishes a migration that genuinely used the UDN from one that silently
+    fell back to the default pod network while still reporting a pod-type destination.
+    """
+    binding_name = find_pod_mapped_interface(destination_vm).get("binding", {}).get("name")
+    assert binding_name == "l2bridge", (
+        f"VM '{destination_vm['name']}': expected UDN interface binding 'l2bridge', got {binding_name!r}"
+    )
+
+
+def verify_vms_udn_network_binding(records: list["MigratedVmRecord"]) -> None:
+    """Verify every migrated VM's pod-mapped interface uses the UDN l2bridge binding.
+
+    Args:
+        records (list[MigratedVmRecord]): Collected migrated VM records.
+    """
+    _run_per_vm_check(
+        records=records,
+        check_name="check_vm_udn_network_binding",
+        check_fn=lambda record: _check_vm_udn_network_binding(destination_vm=record.destination_vm),
+    )
+
+
+def verify_vms_udn_static_ip(records: list["MigratedVmRecord"]) -> None:
+    """Verify static IP preservation on the pod-mapped (UDN) interface for every migrated VM.
+
+    Scoped to the pod-mapped interface only: a VM can have other static-IP NICs mapped to
+    ordinary Multus NADs (a separate, already-proven preservation mechanism unrelated to UDN)
+    — checking those here would fail on a feature this function isn't exercising.
+
+    Args:
+        records (list[MigratedVmRecord]): Collected migrated VM records.
+    """
+    _run_per_vm_check(
+        records=records,
+        check_name="check_udn_static_ip",
+        check_fn=lambda record: check_udn_static_ip_via_guest_agent(
+            vm=record.vm_config,
+            destination_vm=record.destination_vm,
+            source_vm_data=record.source_vm_data,
+        ),
     )
