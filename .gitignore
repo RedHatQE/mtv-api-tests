@@ -189,8 +189,4 @@ docs/llms.txt
 docs/llms-full.txt
 docs/search-index.json
 
-# Local scratch/manual-verification scripts — never commit (may contain cluster creds)
-/test-MTV-*.sh
-/tests/scenarios/
-/nad-mtv.yaml
 .DS_Store
