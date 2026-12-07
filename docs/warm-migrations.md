@@ -428,6 +428,7 @@ If you want the full warm validation path, especially guest-agent and SSH-based 
     "guest_vm_linux_password": "LINUX VMS PASSWORD",  # pragma: allowlist secret
     "guest_vm_win_user": "WINDOWS VMS USERNAME",
     "guest_vm_win_password": "WINDOWS VMS PASSWORD",  # pragma: allowlist secret
+    # Only used when running with --explicit-vddk-image
     "vddk_init_image": "<PATH TO VDDK INIT IMAGE>",
     "endpoint_type": "vcenter"
 }

@@ -184,7 +184,7 @@ helpers `ensure_secure_shared_lock_dir()`, `get_forkliftcontroller_populator_inf
 Deep Inspection (`Conversion` CR) lifecycle for both standalone and plan-driven DI: `create_di_connection_secret()`, `create_conversion_resource()`, `wait_for_conversion_phase()`,
 `wait_for_conversion_complete()`, `cancel_conversion()`, `wait_for_conversion_pods()`, `wait_for_conversion_pods_cleanup()`, `wait_for_di_snapshot()`,
 `wait_for_di_snapshot_cleanup()`, `verify_di_results()`, `verify_captured_di_results()`, `verify_di_concerns_block_migration()`, `get_plan_conversion_crs()`,
-`wait_for_critical_conditions()`, `create_di_capture_callback()`.
+`create_di_capture_callback()`.
 
 ### `utilities/upgrade.py`
 

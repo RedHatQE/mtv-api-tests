@@ -120,6 +120,8 @@ A real example from `.providers.json.example`:
 
 The top-level key is the provider name you pass through pytest. If your file uses `"vsphere"`, then your run must include `--tc=source_provider:vsphere`.
 
+By default the suite omits the VDDK image fields; `vddk_init_image` in the provider entry is only read when the Job's pytest command includes `--explicit-vddk-image`.
+
 > **Note:** Inside the container you can also pass `--providers-json /some/other/path.json`, or set
 > `PROVIDERS_JSON_PATH`. The mount path below is a convention, not a hard requirement.
 

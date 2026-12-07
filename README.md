@@ -196,6 +196,9 @@ Create a providers JSON file with your provider's details:
 - All fields shown above are required
 - Replace placeholder values with your actual credentials and endpoints
 
+**VDDK image:** by default the suite omits the VDDK image fields. To supply the image explicitly, add `vddk_init_image` to the
+vSphere provider entry and run pytest with `--explicit-vddk-image`.
+
 **For other providers** (RHV, OpenStack, OVA, Hyper-V, or copy-offload configuration):
 
 ```bash

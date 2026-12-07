@@ -755,6 +755,7 @@ def create_source_provider(
     ocp_admin_client: DynamicClient,
     destination_ocp_secret: Secret,
     insecure: bool,
+    vddk_init_image: str | None,
     tmp_dir: pytest.TempPathFactory | None = None,
     ca_cert_key: str = "cacert",
 ) -> Generator[BaseProvider, None, None]:
@@ -769,6 +770,7 @@ def create_source_provider(
         ocp_admin_client (DynamicClient): OpenShift admin client for cluster operations.
         destination_ocp_secret (Secret): Secret for the destination OCP provider.
         insecure (bool): Whether to skip TLS certificate verification.
+        vddk_init_image (str | None): VDDK init image for the Provider CR.
         tmp_dir (pytest.TempPathFactory | None): Temporary directory factory for storing fetched certificates.
         ca_cert_key (str): Secret data key for the CA certificate (default: "cacert",
             use "ca.crt" to test the alternative secret field name).
@@ -919,11 +921,6 @@ def create_source_provider(
     if not source_provider_secret:
         raise ValueError("Failed to create source provider secret")
 
-    # Add copy-offload annotation only when copy-offload is configured
-    provider_annotations = {}
-    if vmware_provider(provider_data=source_provider_data_copy) and has_copyoffload:
-        provider_annotations["forklift.konveyor.io/empty-vddk-init-image"] = "yes"
-
     ocp_resource_provider = create_and_store_resource(
         fixture_store=fixture_store,
         resource=Provider,
@@ -933,11 +930,10 @@ def create_source_provider(
         secret_namespace=namespace,
         url=source_provider_data_copy["api_url"],
         provider_type=source_provider_data_copy["type"],
-        vddk_init_image=source_provider_data_copy.get("vddk_init_image"),
+        vddk_init_image=vddk_init_image,
         sdk_endpoint=source_provider_data_copy.get("endpoint_type"),
         management_type=source_provider_data_copy.get("management_type"),
         smb_max_channels=hyperv_smb_max_channels(provider_data=source_provider_data_copy),
-        annotations=provider_annotations or None,
     )
     # OVA (NFS-based) can transiently report ConnectionFailed while NFS initializes;
     # allow retry until timeout instead of failing immediately.

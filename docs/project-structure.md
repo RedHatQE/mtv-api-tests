@@ -690,6 +690,7 @@ The same example also shows the ESXi profile, which is the shape most often miss
     "username": "USERNAME",
     "password": "PASSWORD",  # pragma: allowlist secret
     "endpoint_type": "esxi",
+    # Only used when running with --explicit-vddk-image
     "vddk_init_image": "<PATH TO VDDK INIT IMAGE>",
     "clone_provider": "vsphere"  # Name of vCenter provider to use for VM cloning operations
   },

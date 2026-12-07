@@ -222,11 +222,12 @@ Those named plans are referenced directly by the tests through `class_plan_confi
 
 ## Custom Pytest Options
 
-The repository adds six user-facing pytest options on top of the standard pytest set:
+The repository adds seven user-facing pytest options on top of the standard pytest set:
 
 | Option | Group |
 | --- | --- |
 | `--providers-json <path>` | Providers |
+| `--explicit-vddk-image` | Providers |
 | `--skip-data-collector` | DataCollector |
 | `--data-collector-path <path>` | DataCollector |
 | `--skip-teardown` | Teardown |

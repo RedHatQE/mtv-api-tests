@@ -297,13 +297,7 @@ wait_for_copyoffload_plan_secret(
 )
 ```
 
-And when the suite creates the VMware `Provider` for a provider that has a `copyoffload` section, it adds this annotation:
-
-```python
-provider_annotations["forklift.konveyor.io/empty-vddk-init-image"] = "yes"
-```
-
-That is the repository's way of steering the provider toward the copy-offload path instead of a VDDK-only setup.
+By default the suite creates the VMware `Provider` without a `vddkInitImage` field (`--explicit-vddk-image` supplies one from the provider config) — the `offloadPlugin` in the `StorageMap` is what selects the copy-offload data path, not any provider-level VDDK setting.
 
 The difference is explicit in the concurrent XCOPY/VDDK scenario: the XCOPY `StorageMap` must contain `offloadPlugin`, and the VDDK `StorageMap` must not.
 
@@ -623,7 +617,6 @@ When you run copy-offload scenarios through `mtv-api-tests`, the project handles
 - It validates that the source provider is vSphere and that the `copyoffload` section exists.
 - It creates the copy-offload storage secret from `.providers.json`, environment variables, and any `storage_secret_extra` entries.
 - It creates `StorageMap` entries with `offloadPlugin.vsphereXcopyConfig`, including `dedicatedMigrationHosts` when the dedicated-host test asks for it.
-- It annotates the VMware provider with `forklift.konveyor.io/empty-vddk-init-image: "yes"`.
 - It patches `esxiCloneMethod` to `ssh` when you choose SSH cloning.
 - It waits for Forklift to create the plan-specific copy-offload secret once the migration starts.
 - It forces `pvc_name_template` to `pvc` for copy-offload plans.

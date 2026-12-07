@@ -90,6 +90,7 @@ Create `.providers.json` in the repository root. Use `.providers.json.example` a
   "guest_vm_win_user": "WINDOWS VMS USERNAME",
   "guest_vm_win_password": "WINDOWS VMS PASSWORD",  # pragma: allowlist secret
   "luks_passphrase": "LUKS DISK ENCRYPTION PASSPHRASE",  # pragma: allowlist secret
+  # Only used when running with --explicit-vddk-image
   "vddk_init_image": "<PATH TO VDDK INIT IMAGE>",
   "endpoint_type": "vcenter"
 }

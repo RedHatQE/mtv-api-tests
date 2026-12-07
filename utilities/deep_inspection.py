@@ -34,7 +34,6 @@ CONVERSION_TERMINAL_PHASES = {Conversion.Status.SUCCEEDED, Conversion.Status.FAI
 # Not exposed by openshift-python-wrapper — mirrors forklift constants:
 CONVERSION_TYPE_DEEP_INSPECTION = "DeepInspection"  # forklift: DeepInspection (conversion.go:20)
 CONVERSION_STAGE_FINISHED = "Finished"  # forklift: StageFinished (conversion.go:55)
-VDDK_IMAGE_NOT_SET_CONDITION = "VDDKImageNotSet"  # forklift: validation.go:14
 DI_SNAPSHOT_NAME = "forklift-deep-inspection"  # forklift: snapshotName (client.go:21)
 DI_SNAPSHOT_CREATION_TIMEOUT = 120
 DI_POD_CREATION_TIMEOUT = 120
@@ -244,8 +243,7 @@ def create_conversion_resource(
         vm_id (str): Source VM ID from inventory.
         vm_name (str): Source VM name.
         target_namespace (str): Namespace for the Conversion CR and pods.
-        vddk_image (str | None): VDDK init container image. Required for
-            DeepInspection — omit to test validation error (VDDKImageNotSet).
+        vddk_image (str | None): VDDK init container image; None omits the field.
         snapshot_moref (str | None): vSphere snapshot MOREF. If provided, snapshot
             creation stages are skipped.
 
@@ -274,11 +272,30 @@ def create_conversion_resource(
     return create_and_store_resource(**kwargs)
 
 
+def _critical_condition_messages(status: dict[str, Any]) -> list[str]:
+    """Formatted Critical condition messages from a Conversion CR status.
+
+    Args:
+        status (dict[str, Any]): Conversion CR status subresource.
+
+    Returns:
+        list[str]: Messages as "type: message" strings for conditions with
+            category=Critical and status=True.
+    """
+    return [
+        f"{condition.get('type')}: {condition.get('message', '')}".strip()
+        for condition in status.get("conditions", [])
+        if condition.get("category") == "Critical" and condition.get("status") == "True"
+    ]
+
+
 def wait_for_conversion_complete(conversion: Conversion, timeout: int) -> None:
     """Wait for a Conversion CR to reach a terminal phase.
 
     Polls the Conversion CR status until phase reaches Succeeded, Failed,
-    or Canceled. Logs phase and stage transitions.
+    or Canceled. Logs phase and stage transitions; a timeout error includes
+    any Critical conditions present, so a blocked Conversion (e.g. a missing
+    VDDK image) reports the controller's reason instead of waiting silently.
 
     Args:
         conversion (Conversion): The Conversion CR to monitor.
@@ -290,6 +307,7 @@ def wait_for_conversion_complete(conversion: Conversion, timeout: int) -> None:
     """
     last_phase = ""
     last_stage = ""
+    critical_messages: list[str] = []
 
     try:
         for sample in TimeoutSampler(
@@ -302,6 +320,7 @@ def wait_for_conversion_complete(conversion: Conversion, timeout: int) -> None:
 
             phase = sample.get("phase", "")
             stage = sample.get("stage", "")
+            critical_messages = _critical_condition_messages(status=sample)
 
             if phase != last_phase or stage != last_stage:
                 LOGGER.info(f"Conversion '{conversion.name}' phase='{phase}' stage='{stage}'")
@@ -310,24 +329,19 @@ def wait_for_conversion_complete(conversion: Conversion, timeout: int) -> None:
 
             if phase in CONVERSION_TERMINAL_PHASES:
                 if phase != Conversion.Status.SUCCEEDED:
-                    conditions = sample.get("conditions", [])
-                    messages = [
-                        c.get("message", "")
-                        for c in conditions
-                        if c.get("category") == "Critical" and c.get("status") == "True"
-                    ]
                     raise ConversionError(
                         conversion_name=conversion.name,
                         phase=phase,
-                        message="; ".join(messages),
+                        message="; ".join(critical_messages),
                     )
                 return
 
     except TimeoutExpiredError as err:
+        detail = f" Critical conditions: {'; '.join(critical_messages)}" if critical_messages else ""
         raise ConversionError(
             conversion_name=conversion.name,
             phase=last_phase or "Unknown",
-            message=f"Timed out after {timeout}s at stage '{last_stage}'",
+            message=f"Timed out after {timeout}s at stage '{last_stage}'.{detail}",
         ) from err
 
 
@@ -416,55 +430,6 @@ def get_plan_conversion_crs(
             label_selector=label_selector,
         )
     )
-
-
-def wait_for_critical_conditions(
-    conversion: Conversion,
-    timeout: int,
-) -> tuple[list[Any], str]:
-    """Wait for Critical conditions to appear on a Conversion CR.
-
-    Polls the Conversion CR status until at least one condition with
-    category=Critical and status=True appears. Returns the critical
-    conditions and the phase at the time they were found.
-
-    Args:
-        conversion (Conversion): The Conversion CR to monitor.
-        timeout (int): Maximum wait time in seconds.
-
-    Returns:
-        tuple[list[Any], str]: (critical_conditions, phase) at the time
-            critical conditions were detected.
-
-    Raises:
-        AssertionError: If no Critical conditions appear within timeout.
-    """
-    conditions: list[Any] = []
-    phase = ""
-    critical: list[Any] = []
-
-    try:
-        for sample in TimeoutSampler(
-            wait_timeout=timeout,
-            sleep=3,
-            func=lambda: conversion.instance.status,
-        ):
-            if not sample:
-                continue
-            conditions = sample.get("conditions", [])
-            phase = sample.get("phase", "")
-            critical = [c for c in conditions if c.get("category") == "Critical" and c.get("status") == "True"]
-            if critical:
-                LOGGER.info(f"Conversion '{conversion.name}' has {len(critical)} Critical condition(s)")
-                break
-    except TimeoutExpiredError as err:
-        last_condition_types = [c.get("type") for c in conditions]
-        raise AssertionError(
-            f"Conversion '{conversion.name}' expected Critical conditions within {timeout}s. "
-            f"Last phase='{phase}', conditions={last_condition_types}"
-        ) from err
-
-    return critical, phase
 
 
 def wait_for_conversion_pods(

@@ -133,8 +133,6 @@ kind: Provider
 metadata:
   name: auto-abc123-source-vsphere-8-0-3
   namespace: auto-abc123
-  annotations:
-    forklift.konveyor.io/empty-vddk-init-image: "yes"   # only for vSphere copy-offload providers
 spec:
   type: vsphere
   url: https://vcenter.example.com/sdk
@@ -142,7 +140,7 @@ spec:
     name: auto-abc123-source-vsphere-8-0-3-abc
     namespace: auto-abc123
   settings:
-    vddkInitImage: /var/run/vddk      # from vddk_init_image
+    vddkInitImage: registry.example.com/vddk-init-image:8.0.1   # only with --explicit-vddk-image; omitted by default
     sdkEndpoint: vcenter              # from endpoint_type
 ```
 
@@ -151,9 +149,8 @@ spec:
 | `type` | The provider `type` from `.providers.json` |
 | `url` | `api_url`; rewritten to the cluster host when the source provider is OpenShift |
 | `secret.name`, `secret.namespace` | The test-created `Secret` in the same namespace |
-| `settings.vddkInitImage` | `vddk_init_image` when present |
+| `settings.vddkInitImage` | `vddk_init_image` with `--explicit-vddk-image`; omitted otherwise |
 | `settings.sdkEndpoint` | `endpoint_type` when present |
-| `metadata.annotations[forklift.konveyor.io/empty-vddk-init-image]` | Set to `"yes"` for vSphere providers that declare a `copyoffload` section |
 
 Secret keys per provider type, all under `string_data`:
 
@@ -696,7 +693,7 @@ spec:
   settings:
     SNAPSHOT_MOREF: datastore1:mtv-win2019-3disks/snap   # only when reusing an existing snapshot
   targetNamespace: auto-abc123
-  vddkImage: /var/run/vddk
+  vddkImage: registry.example.com/vddk-init-image:8.0.1        # only with --explicit-vddk-image; omitted by default
 ```
 
 | Field | Source in the suite |
@@ -704,7 +701,7 @@ spec:
 | `type` | Always `DeepInspection`; the wrapper has no constant for it, so the suite defines it locally |
 | `connection.secret` | Connection secret built from the source provider secret plus the provider URL and SSL fingerprint |
 | `vm.id`, `vm.name`, `vm.type` | Inventory VM data |
-| `vddkImage` | Required for Deep Inspection. Omitting it is how the validation test triggers `VDDKImageNotSet` |
+| `vddkImage` | `vddk_init_image` with `--explicit-vddk-image`; omitted otherwise |
 | `settings.SNAPSHOT_MOREF` | Set only when the test reuses an existing snapshot, which skips the snapshot-creation stages |
 | `targetNamespace` | Namespace where the conversion pod runs |
 
