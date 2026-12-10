@@ -303,6 +303,7 @@ class TestCopyoffloadThinMigration(PostMigrationChecksMixin):
         )
 
 
+@pytest.mark.vddk_baseline
 class CopyoffloadSnapshotBase(_CopyoffloadDiskCountChecksMixin):
     """Base class for copy-offload snapshot migration tests with data integrity validation."""
 
@@ -3113,6 +3114,7 @@ class TestCopyoffloadMultiDiskDifferentDatastorePathMigration(_CopyoffloadDiskCo
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
+@pytest.mark.vddk_baseline
 class TestCopyoffloadMixedDatastoreMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a VM with disks on one XCOPY-capable and one non-XCOPY datastore and verify per-disk transfer method.
 
@@ -3336,6 +3338,7 @@ class TestCopyoffloadMixedDatastoreMigration(_CopyoffloadDiskCountChecksMixin):
     "copyoffload_ssh_key",
     "cleanup_migrated_vms",
 )
+@pytest.mark.vddk_baseline
 class TestCopyoffloadFallbackLargeMigration(_CopyoffloadDiskCountChecksMixin):
     """Copy-offload a large-disk VM on a non-XCOPY datastore and verify it completes via fallback transfer.
 
@@ -6347,6 +6350,7 @@ class TestSimultaneousCopyoffloadMigrations(PostMigrationChecksMixin):
 
 @pytest.mark.vsphere
 @pytest.mark.copyoffload
+@pytest.mark.vddk_baseline
 @pytest.mark.incremental
 @pytest.mark.parametrize(
     "class_plan_config",
