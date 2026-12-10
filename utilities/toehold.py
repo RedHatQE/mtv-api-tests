@@ -3,11 +3,9 @@
 
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from ocp_resources.cluster_service_version import ClusterServiceVersion
 from ocp_resources.copy_appliance_template import CopyApplianceTemplate
 from ocp_resources.deployment import Deployment
 from ocp_resources.forklift_controller import ForkliftController
@@ -26,9 +24,6 @@ if TYPE_CHECKING:
 
 LOGGER = get_logger(__name__)
 
-CNV_NAMESPACE = "openshift-cnv"
-CDI_CONTROLLER_DEPLOYMENT = "cdi-deployment"
-
 # The product's copy appliance gate (settings.CopyAppliance.EnabledForPlan) returns false when
 # a VDDK image is configured, and settings.GetVDDKImage falls back to the controller's global
 # VDDK_IMAGE env var when the provider setting is empty. Both must be clear for the appliance
@@ -40,10 +35,6 @@ GLOBAL_VDDK_IMAGE_ENV = "VDDK_IMAGE"
 # waiting until the controller reports RUNNING again after the copy appliance patch.
 FORKLIFT_CONTROLLER_ROLLOUT_TIMEOUT = 600
 
-# CDI image override: patching the CNV CSV env makes OLM roll the CDI deployments, and the
-# cdi operator then redeploys the controller with the overridden image.
-CDI_ROLLOUT_TIMEOUT = 600
-
 # Template build (libguestfs customize, image upload, vSphere clone) takes minutes; the
 # provider's appliance check pod runs only after the template is ready.
 COPY_APPLIANCE_TEMPLATE_TIMEOUT = 1800
@@ -53,10 +44,9 @@ COPY_APPLIANCE_CHECK_TIMEOUT = 1800
 # settings patch; the CAT controller fails terminally if it runs before they exist.
 PROVIDER_COPY_APPLIANCE_SECRETS_TIMEOUT = 300
 
-# Hardcoded toehold (copy appliance) configuration, keyed by source provider name. These
-# values are specific to the dev-preview feature build (VIRTSTRAT-757) and the QE vCenter
-# inventory — the appliance placement (resource pool, datastore, folder, network) belongs to
-# a specific vCenter, not to a vSphere version, so keying by provider name keeps an
+# Hardcoded toehold (copy appliance) configuration, keyed by source provider name. The
+# appliance placement (resource pool, datastore, folder, network) belongs to a specific
+# vCenter, not to a vSphere version, so keying by provider name keeps an
 # unrelated vCenter running the same vSphere version from receiving these paths. A provider
 # absent here has no appliance configuration: --toehold fails fast for it, and without the
 # flag the regular VDDK transfer path runs unchanged.
@@ -65,8 +55,6 @@ _TOEHOLD_SHARED_CONFIG = {
     "network": "VM Network",
     # Pinned by digest: the appliance template build is not reproducible with a floating tag.
     "base_disk_container_image": "registry.redhat.io/rhel9/rhel-guest-image@sha256:18019682bc8c7ca8e682a86d3df473eceae2543f32b319bd15aa20f83deeff12",
-    "cdi_controller_image": "quay.io/mnecas0/cdi-controller@sha256:bea85a65324f91025d7e6e99e7b86558e119f5e0b3d098435c8d4daa0d0e9f16",
-    "cdi_importer_image": "quay.io/mnecas0/cdi-importer@sha256:5501157e5d18bfe6b696686b730bc4f57c56160874659ede1de51441e8418008",
 }
 
 TOEHOLD_CONFIG_BY_PROVIDER = {
@@ -195,8 +183,7 @@ def patch_forklift_controller(
     """Enable the copy appliance feature and its template config on the ForkliftController.
 
     The MTV 5.0 GA controller already implements the copy appliance pipeline, so only the
-    feature gate and the template config are patched here; the CDI image override (the
-    appliance import path is not in GA CDI) is applied separately. With
+    feature gate and the template config are patched here. With
     feature_copy_appliance enabled, the provider controller also maintains the provider's
     CopyApplianceTemplate from the copy_appliance_template_* fields and the provider's
     copyAppliance settings.
@@ -244,7 +231,7 @@ def patch_forklift_controller(
         rolled_out = True
     finally:
         # A cluster-wide controller override must not survive a failed rollout — restore on
-        # ANY failure (timeout or an API error mid-rollout), matching the CDI override fix.
+        # ANY failure (timeout or an API error mid-rollout).
         if not rolled_out:
             editor.restore()
     return editor
@@ -518,243 +505,6 @@ def create_copy_appliance_nbd_puller_rolebinding(
     )
 
 
-class CdiImageOverride:
-    """A CNV CSV CDI image override with its backup and a rollback wait.
-
-    Restoring the CSV only requests the rollback: OLM rolls the CDI deployments
-    asynchronously, so a restore must also wait until the original controller image is
-    serving again before the cluster is safe for regular (non-toehold) runs.
-    """
-
-    def __init__(self, editor: ResourceEditor, original_controller_image: str) -> None:
-        """Store the backup editor and the pre-patch CDI controller image.
-
-        Args:
-            editor (ResourceEditor): Editor holding the CSV backup (update applied with
-                backup_resources=True).
-            original_controller_image (str): The CDI controller deployment image before
-                the override.
-        """
-        self.editor = editor
-        self.original_controller_image = original_controller_image
-
-    def restore(self, ocp_admin_client: DynamicClient) -> None:
-        """Restore the CSV and wait until the original CDI controller is serving again.
-
-        Args:
-            ocp_admin_client (DynamicClient): OpenShift admin client.
-
-        Raises:
-            TimeoutExpiredError: If the CDI deployment does not roll back in time.
-        """
-        self.editor.restore()
-        _wait_for_cdi_rollout(
-            ocp_admin_client=ocp_admin_client,
-            controller_image=self.original_controller_image,
-        )
-
-
-def patch_cdi_images(
-    ocp_admin_client: DynamicClient,
-    toehold_config: dict[str, Any],
-) -> CdiImageOverride:
-    """Override the CDI controller and importer images on the CNV CSV.
-
-    Args:
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-        toehold_config (dict[str, Any]): Validated toehold configuration.
-
-    Returns:
-        CdiImageOverride: The override holding the backup and rollback wait.
-
-    Raises:
-        ValueError: If no CNV CSV with a CDI deployment is found.
-    """
-    controller_image = toehold_config["cdi_controller_image"]
-    importer_image = toehold_config["cdi_importer_image"]
-
-    cdi_csv = _get_cdi_csv(ocp_admin_client=ocp_admin_client)
-    cdi_deployment = _get_cdi_controller_deployment(ocp_admin_client=ocp_admin_client)
-    original_controller_image = str(cdi_deployment.instance.spec.template.spec.containers[0].image)
-    patched_deployments = _patched_cdi_csv_deployments(
-        csv_dict=cdi_csv.instance.to_dict(),
-        controller_image=controller_image,
-        importer_image=importer_image,
-    )
-
-    LOGGER.info(f"Patching the CDI images on {cdi_csv.name} (controller: {controller_image})")
-    editor = ResourceEditor(patches={cdi_csv: {"spec": {"install": {"spec": {"deployments": patched_deployments}}}}})
-    editor.update(backup_resources=True)
-    cdi_override = CdiImageOverride(editor=editor, original_controller_image=original_controller_image)
-    rolled_out = False
-    try:
-        _wait_for_cdi_rollout(
-            ocp_admin_client=ocp_admin_client,
-            controller_image=controller_image,
-        )
-        rolled_out = True
-    finally:
-        # A cluster-wide CDI override must not survive a failed rollout — restore on ANY
-        # failure (timeout or an API error mid-rollout), not just TimeoutExpiredError.
-        if not rolled_out:
-            cdi_override.restore(ocp_admin_client=ocp_admin_client)
-    return cdi_override
-
-
-def _get_cdi_controller_deployment(ocp_admin_client: DynamicClient) -> Deployment:
-    """Return the CDI controller deployment handle shared by the patch and rollout helpers.
-
-    Args:
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-
-    Returns:
-        Deployment: The CDI controller deployment.
-    """
-    return Deployment(
-        client=ocp_admin_client,
-        name=CDI_CONTROLLER_DEPLOYMENT,
-        namespace=CNV_NAMESPACE,
-        ensure_exists=True,
-    )
-
-
-def _get_cdi_csv(ocp_admin_client: DynamicClient) -> ClusterServiceVersion:
-    """Find the CNV CSV whose deployments carry the CDI image env vars.
-
-    Args:
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-
-    Returns:
-        ClusterServiceVersion: The CSV owning the CDI operator deployment.
-
-    Raises:
-        ValueError: If no active matching CSV is found, or if multiple are (ambiguous target).
-    """
-    # During an operator upgrade a replaced CSV can linger with the same deployments;
-    # patching it would leave the running CDI deployment unchanged, so only the active
-    # (Succeeded-phase) CSV qualifies.
-    candidates = [
-        candidate
-        for candidate in ClusterServiceVersion.get(client=ocp_admin_client, namespace=CNV_NAMESPACE)
-        if _csv_has_cdi_deployment(csv_dict=candidate.instance.to_dict())
-        and candidate.instance.status.get("phase") == "Succeeded"
-    ]
-    if len(candidates) == 1:
-        return candidates[0]
-    if candidates:
-        raise ValueError(
-            f"Multiple active CNV CSVs with a CDI deployment found in namespace "
-            f"'{CNV_NAMESPACE}': {sorted(candidate.name for candidate in candidates)}"
-        )
-
-    raise ValueError(f"No active CNV CSV with a CDI deployment found in namespace '{CNV_NAMESPACE}'")
-
-
-def _csv_has_cdi_deployment(csv_dict: dict[str, Any]) -> bool:
-    """Report whether a CSV carries a deployment container with both CDI image env vars.
-
-    Args:
-        csv_dict (dict[str, Any]): Full CNV CSV resource dict.
-
-    Returns:
-        bool: True when a deployment container has CONTROLLER_IMAGE and IMPORTER_IMAGE env vars.
-    """
-    for deployment in csv_dict["spec"]["install"]["spec"]["deployments"]:
-        for container in deployment["spec"]["template"]["spec"]["containers"]:
-            env_names = {env_var["name"] for env_var in container.get("env", [])}
-            if {"CONTROLLER_IMAGE", "IMPORTER_IMAGE"}.issubset(env_names):
-                return True
-
-    return False
-
-
-def _patched_cdi_csv_deployments(
-    csv_dict: dict[str, Any],
-    controller_image: str,
-    importer_image: str,
-) -> list[dict[str, Any]]:
-    """Return a copy of the CSV deployments with the CDI operator images overridden.
-
-    Args:
-        csv_dict (dict[str, Any]): Full CNV CSV resource dict.
-        controller_image (str): CDI controller image override.
-        importer_image (str): CDI importer image override.
-
-    Returns:
-        list[dict[str, Any]]: The patched deployments list (the caller's dict is not mutated).
-
-    Raises:
-        ValueError: If no deployment container carries both CDI image env vars.
-    """
-    deployments = copy.deepcopy(csv_dict["spec"]["install"]["spec"]["deployments"])
-    for deployment in deployments:
-        for container in deployment["spec"]["template"]["spec"]["containers"]:
-            env = {env_var["name"]: env_var for env_var in container.get("env", [])}
-            if "CONTROLLER_IMAGE" in env and "IMPORTER_IMAGE" in env:
-                env["CONTROLLER_IMAGE"]["value"] = controller_image
-                env["IMPORTER_IMAGE"]["value"] = importer_image
-                return deployments
-
-    raise ValueError("No CDI deployment container with CONTROLLER_IMAGE/IMPORTER_IMAGE found in the CNV CSV")
-
-
-def _wait_for_deployment_image(deployment: Deployment, expected_image: str, timeout: int) -> None:
-    """Wait until a deployment's first container runs the expected image.
-
-    Args:
-        deployment (Deployment): The deployment to poll.
-        expected_image (str): The image the first container must run.
-        timeout (int): Poll timeout in seconds.
-
-    Raises:
-        TimeoutExpiredError: If the deployment does not run the expected image in time.
-    """
-    for image in TimeoutSampler(
-        wait_timeout=timeout,
-        sleep=10,
-        func=lambda: str(deployment.instance.spec.template.spec.containers[0].image),
-    ):
-        if image == expected_image:
-            break
-
-
-def _wait_for_cdi_rollout(ocp_admin_client: DynamicClient, controller_image: str) -> None:
-    """Wait until the CDI controller deployment runs the overridden image and is rolled out.
-
-    Args:
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-        controller_image (str): The expected CDI controller image.
-
-    Raises:
-        TimeoutExpiredError: If the CDI deployment does not roll out or become available in time.
-    """
-    cdi_deployment = _get_cdi_controller_deployment(ocp_admin_client=ocp_admin_client)
-    _wait_for_deployment_image(
-        deployment=cdi_deployment,
-        expected_image=controller_image,
-        timeout=CDI_ROLLOUT_TIMEOUT,
-    )
-
-    # The image check above reads the desired pod template; immediately after the CSV patch the
-    # Available condition and the running pods can still reflect the previous replicaset. Wait
-    # until the deployment status observes the current generation with all replicas updated —
-    # only then is the overridden CDI controller actually serving.
-    for observed_generation, updated_replicas, replicas, generation in TimeoutSampler(
-        wait_timeout=CDI_ROLLOUT_TIMEOUT,
-        sleep=10,
-        func=lambda: (
-            cdi_deployment.instance.status.get("observedGeneration", 0),
-            cdi_deployment.instance.status.get("updatedReplicas", 0),
-            cdi_deployment.instance.spec.get("replicas", 1),
-            cdi_deployment.instance.metadata.get("generation", 0),
-        ),
-    ):
-        if observed_generation >= generation and updated_replicas == replicas:
-            break
-
-    cdi_deployment.wait_for_condition(condition="Available", status="True", timeout=CDI_ROLLOUT_TIMEOUT)
-
-
 def _wait_for_provider_copy_appliance_check(provider: Provider) -> None:
     """Wait until the provider's copy appliance check passes.
 
@@ -814,16 +564,14 @@ class ToeholdClusterState:
 
     Each field is filled in as the matching change is applied, so a setup that fails part-way
     still restores everything that was already applied instead of leaving the cluster on the
-    dev CDI images or the appliance template config.
+    appliance template config.
 
     Attributes:
         settings_editor (ResourceEditor | None): Provider settings editor, once applied.
-        cdi_override (CdiImageOverride | None): CDI image override, once applied.
         controller_editor (ResourceEditor | None): Controller template-config editor, once applied.
     """
 
     settings_editor: ResourceEditor | None = field(default=None)
-    cdi_override: CdiImageOverride | None = field(default=None)
     controller_editor: ResourceEditor | None = field(default=None)
 
 
@@ -837,11 +585,6 @@ def apply_toehold_setup(
     state: ToeholdClusterState,
 ) -> None:
     """Apply every cluster-wide toehold change, cheapest fail-fast checks first.
-
-    The CDI image override rolls the cluster-wide CDI controller and waits up to three
-    rollouts, so it runs only after the provider/controller VDDK checks and the leftover
-    template check have passed: a misconfiguration fails in seconds instead of after a CDI
-    rollout plus its rollback, and the cluster's CDI is not disturbed for nothing.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
@@ -873,9 +616,8 @@ def apply_toehold_setup(
         template_name=copy_appliance_template_name(provider=ocp_provider),
     )
 
-    # Cluster-wide overrides: CDI images first so the appliance import path is in place before
-    # the feature gate lets the controller reconcile a provider template.
-    state.cdi_override = patch_cdi_images(ocp_admin_client=ocp_admin_client, toehold_config=toehold_config)
+    # Cluster-wide override: the feature gate must be on before the controller reconciles
+    # the provider template below.
     state.controller_editor = patch_forklift_controller(
         ocp_admin_client=ocp_admin_client,
         mtv_namespace=mtv_namespace,
@@ -924,10 +666,8 @@ def restore_toehold_setup(
 ) -> None:
     """Restore every toehold change, innermost first, without skipping later restores.
 
-    Nested try/finally so each restore runs even when an earlier one fails: the cluster-wide CDI
-    override must not survive a settings-restore failure, and the controller restore must not
-    depend on the optional CDI override existing. The first raised error propagates once all
-    restores have been attempted.
+    Nested try/finally so each restore runs even when an earlier one fails. The first raised
+    error propagates once all restores have been attempted.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
@@ -943,17 +683,11 @@ def restore_toehold_setup(
         ):
             state.settings_editor.restore()
     finally:
-        # Waits until the original CDI controller is serving again, so a subsequent regular
-        # run cannot start while the overridden controller is still live.
-        try:
-            if state.cdi_override:
-                state.cdi_override.restore(ocp_admin_client=ocp_admin_client)
-        finally:
-            if state.controller_editor:
-                # Waits until the operator has applied the restored template config, so a
-                # following regular run cannot start against the toehold settings.
-                restore_forklift_controller(
-                    editor=state.controller_editor,
-                    ocp_admin_client=ocp_admin_client,
-                    mtv_namespace=mtv_namespace,
-                )
+        if state.controller_editor:
+            # Waits until the operator has applied the restored template config, so a
+            # following regular run cannot start against the toehold settings.
+            restore_forklift_controller(
+                editor=state.controller_editor,
+                ocp_admin_client=ocp_admin_client,
+                mtv_namespace=mtv_namespace,
+            )

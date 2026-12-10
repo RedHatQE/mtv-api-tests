@@ -1437,12 +1437,11 @@ def toehold_appliance(
 
     Patches the provider with the copy appliance placement settings, enables the copy
     appliance feature on the ForkliftController (left enabled after the run — it is inert
-    without a provider CopyApplianceTemplate), applies the template config and the optional
-    controller image override (all through the ForkliftController CR — the operator owns the
-    controller deployment), overrides the CDI images when configured, and creates the
-    provider's CopyApplianceTemplate. The image and provider patches are restored on session
-    teardown; the feature gate is not. The setup is cluster-wide: no other migration tests
-    should run against the same cluster while it is active.
+    without a provider CopyApplianceTemplate), applies the template config (all through
+    the ForkliftController CR — the operator owns the controller deployment), and creates
+    the provider's CopyApplianceTemplate. The template and provider patches are restored on
+    session teardown; the feature gate is not. The setup is cluster-wide: no other migration
+    tests should run against the same cluster while it is active.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.

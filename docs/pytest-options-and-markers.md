@@ -165,8 +165,8 @@ Scenario markers:
 There is no toehold marker: the toehold transfer path is a command-line toggle (`--toehold`, see
 [Suite-specific pytest options](#suite-specific-pytest-options)), not a per-test selection. The appliance configuration is
 hardcoded per source provider in `utilities/toehold.py`; when the flag is passed with a provider that has an entry in the map, the
-session-scoped `toehold_appliance` fixture (feature flag, provider settings, CopyApplianceTemplate, controller and CDI
-image overrides) is attached to every collected test at collection time — the same tests run unchanged, only the disk
+session-scoped `toehold_appliance` fixture (feature flag, provider settings, CopyApplianceTemplate,
+controller template config) is attached to every collected test at collection time — the same tests run unchanged, only the disk
 transfer path differs.
 
 The fixture also clears the session provider's `vddkInitImage` setting: the product prefers VDDK over the copy appliance

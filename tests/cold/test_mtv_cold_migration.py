@@ -58,8 +58,7 @@ class TestSanityColdMtvMigration(PostMigrationChecksMixin):
         namespace. When the run is started with --toehold with a supported vSphere
         provider, the pre-setup switches the disk
         transfer to a copy appliance MTV deploys in vSphere (feature flag,
-        controller template config, provider settings, CopyApplianceTemplate,
-        optional controller and CDI image overrides).
+        controller template config, provider settings, CopyApplianceTemplate).
 
     Test plan:
         1. Prepare the disposable VM, powered on so guest data is collected,

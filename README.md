@@ -459,14 +459,14 @@ podman run ... uv run pytest -m tier0 --toehold -v --tc=source_provider:vsphere-
 Requirements:
 
 - A vSphere source provider with an entry in the hardcoded `TOEHOLD_CONFIG_BY_PROVIDER` map
-  in `utilities/toehold.py` (the map carries the appliance placement settings, template base
-  disk image, and dev CDI image overrides per provider). No `.providers.json` changes are
+  in `utilities/toehold.py` (the map carries the appliance placement settings and the
+  template base disk image per provider). No `.providers.json` changes are
   needed — the same provider entry serves both transfer paths. Passing `--toehold` with any
   other provider exits with a usage error instead of silently running the regular path.
 - The `mtv-api-tests run` CLI forwards the flag too: `uv run mtv-api-tests run --mode local
   --toehold --source-provider vsphere-7.0.3`.
-- The CDI/controller image overrides are cluster-wide: do not run other migration tests
-  against the same cluster while a toehold run is active.
+- The ForkliftController template-config patch is cluster-wide: do not run other migration
+  tests against the same cluster while a toehold run is active.
 
 **Examples** - Change `-m tier0` to run different tests:
 
