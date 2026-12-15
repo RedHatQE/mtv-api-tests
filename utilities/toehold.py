@@ -31,6 +31,9 @@ LOGGER = get_logger(__name__)
 # VDDK_IMAGE env var when the provider setting is empty. Both must be clear for the appliance
 # to be used, so the toehold setup asserts on them.
 VDDK_INIT_IMAGE_SETTING = "vddkInitImage"
+# The product default the UI-created templates build from; kept explicit so template builds
+# stay stable regardless of a future controller-side default change.
+DEFAULT_BASE_DISK_CONTAINER_IMAGE = "registry.redhat.io/rhel9/rhel-guest-image:latest"
 UI_DISK_TRANSFER_METHOD_ANNOTATION = "forklift.konveyor.io/ui-disk-transfer-method"
 GLOBAL_VDDK_IMAGE_ENV = "VDDK_IMAGE"
 
@@ -57,8 +60,6 @@ _TOEHOLD_SHARED_CONFIG = {
     "datacenter": "Datacenter",
     "folder": "/Datacenter/vm",
     "network": "VM Network",
-    # Pinned by digest: the appliance template build is not reproducible with a floating tag.
-    "base_disk_container_image": "registry.redhat.io/rhel9/rhel-guest-image@sha256:18019682bc8c7ca8e682a86d3df473eceae2543f32b319bd15aa20f83deeff12",
 }
 
 TOEHOLD_CONFIG_BY_PROVIDER = {
@@ -129,36 +130,6 @@ def get_toehold_config(provider_name: str, provider_type: str) -> dict[str, Any]
     return TOEHOLD_CONFIG_BY_PROVIDER[provider_name]
 
 
-def restore_forklift_controller(
-    editor: ResourceEditor,
-    ocp_admin_client: DynamicClient,
-    mtv_namespace: str,
-) -> None:
-    """Restore the controller template config and wait until the controller is Running again.
-
-    Restoring the CR only requests the change; the operator reconciles asynchronously, so
-    without this wait the session can end while the controller still serves the toehold
-    template settings and a following regular run picks them up.
-
-    Args:
-        editor (ResourceEditor): The editor holding the controller template-config backup.
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-        mtv_namespace (str): Namespace where the ForkliftController is installed.
-
-    Raises:
-        TimeoutExpiredError: If the controller does not report Running in time.
-    """
-    editor.restore()
-    _wait_for_forklift_controller_running(
-        forklift_controller=ForkliftController(
-            client=ocp_admin_client,
-            name=FORKLIFT_CONTROLLER_NAME,
-            namespace=mtv_namespace,
-            ensure_exists=True,
-        )
-    )
-
-
 def _wait_for_forklift_controller_running(forklift_controller: ForkliftController) -> None:
     """Wait until the ForkliftController reports its Running condition.
 
@@ -182,29 +153,22 @@ def _wait_for_forklift_controller_running(forklift_controller: ForkliftControlle
 def patch_forklift_controller(
     ocp_admin_client: DynamicClient,
     mtv_namespace: str,
-    toehold_config: dict[str, Any],
-) -> ResourceEditor:
-    """Enable the copy appliance feature and its template config on the ForkliftController.
+) -> None:
+    """Enable the copy appliance feature on the ForkliftController.
 
-    The MTV 5.0 GA controller already implements the copy appliance pipeline, so only the
-    feature gate and the template config are patched here. With
-    feature_copy_appliance enabled, the provider controller also maintains the provider's
-    CopyApplianceTemplate from the copy_appliance_template_* fields and the provider's
-    copyAppliance settings.
-
-    The feature gate itself is intentionally NOT restored on teardown: it is inert without a
-    provider CopyApplianceTemplate (the appliance check and the plan skip the path when no
-    template exists), and test clusters keep it enabled between runs. Only the template
-    config overrides are restored by the returned editor.
+    The gate is intentionally NOT restored on teardown: it is inert without a provider
+    CopyApplianceTemplate (the appliance check and the plan skip the path when no template
+    exists), and test clusters keep it enabled between runs. No other controller config is
+    patched: the base disk image stays at the controller default (rhel-guest-image:latest),
+    the same image the product's own UI flow builds templates with, so a run neither rolls
+    the controller nor rebuilds existing templates mid-cluster.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
-        toehold_config (dict[str, Any]): Validated toehold configuration.
 
-    Returns:
-        ResourceEditor: The editor holding the backup of the template config overrides to
-            restore on teardown.
+    Raises:
+        TimeoutExpiredError: If the controller does not report Running after the patch.
     """
     forklift_controller = ForkliftController(
         client=ocp_admin_client,
@@ -213,32 +177,8 @@ def patch_forklift_controller(
         ensure_exists=True,
     )
 
-    # No backup: the gate stays enabled after the run.
     ResourceEditor(patches={forklift_controller: {"spec": {"feature_copy_appliance": "true"}}}).update()
-
-    patches: dict[str, str] = {
-        "copy_appliance_template_base_disk_container_image_fqin": toehold_config["base_disk_container_image"],
-    }
-    forklift_controller = ForkliftController(
-        client=ocp_admin_client,
-        name=FORKLIFT_CONTROLLER_NAME,
-        namespace=mtv_namespace,
-        ensure_exists=True,
-    )
-    LOGGER.info(f"Patching the ForkliftController copy appliance config: {sorted(patches)}")
-    editor = ResourceEditor(patches={forklift_controller: {"spec": patches}})
-    editor.update(backup_resources=True)
-
-    rolled_out = False
-    try:
-        _wait_for_forklift_controller_running(forklift_controller=forklift_controller)
-        rolled_out = True
-    finally:
-        # A cluster-wide controller override must not survive a failed rollout — restore on
-        # ANY failure (timeout or an API error mid-rollout).
-        if not rolled_out:
-            editor.restore()
-    return editor
+    _wait_for_forklift_controller_running(forklift_controller=forklift_controller)
 
 
 def patch_provider_copy_appliance_settings(
@@ -475,7 +415,7 @@ def create_provider_copy_appliance_template(
         "kind": CopyApplianceTemplate.kind,
         "metadata": {"name": template_name, "namespace": provider.namespace},
         "spec": {
-            "baseDisk": {"containerImage": toehold_config["base_disk_container_image"]},
+            "baseDisk": {"containerImage": DEFAULT_BASE_DISK_CONTAINER_IMAGE},
             "datastore": {"id": placement["datastore"]},
             "folder": {"id": placement["folder"]},
             "network": {"id": placement["network"]},
@@ -596,11 +536,9 @@ class ToeholdClusterState:
 
     Attributes:
         settings_editor (ResourceEditor | None): Provider settings editor, once applied.
-        controller_editor (ResourceEditor | None): Controller template-config editor, once applied.
     """
 
     settings_editor: ResourceEditor | None = field(default=None)
-    controller_editor: ResourceEditor | None = field(default=None)
 
 
 def apply_toehold_setup(
@@ -655,12 +593,9 @@ def apply_toehold_setup(
     )
 
     # Cluster-wide override: the feature gate must be on before the controller reconciles
-    # the provider template below.
-    state.controller_editor = patch_forklift_controller(
-        ocp_admin_client=ocp_admin_client,
-        mtv_namespace=mtv_namespace,
-        toehold_config=toehold_config,
-    )
+    # the provider template below. Idempotent and left enabled after the run, so it neither
+    # rolls the controller nor restores anything on teardown.
+    patch_forklift_controller(ocp_admin_client=ocp_admin_client, mtv_namespace=mtv_namespace)
 
     # The template completes the setup the way the UI's disk-transfer finish action does:
     # the provider settings alone do not make the controller create it. The provider's
@@ -695,34 +630,23 @@ def _provider_exists(ocp_admin_client: DynamicClient, provider: Provider) -> boo
 
 def restore_toehold_setup(
     ocp_admin_client: DynamicClient,
-    mtv_namespace: str,
     state: ToeholdClusterState,
     provider: Provider | None = None,
 ) -> None:
-    """Restore every toehold change, innermost first, without skipping later restores.
+    """Restore the provider settings patch applied by the setup.
 
-    Nested try/finally so each restore runs even when an earlier one fails. The first raised
-    error propagates once all restores have been attempted.
+    Only the provider settings are restored: the feature gate is left enabled (inert without
+    a provider CopyApplianceTemplate) and no controller template config is patched anymore,
+    so nothing else needs a restore.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
-        mtv_namespace (str): Namespace where the ForkliftController is installed.
         state (ToeholdClusterState): Changes actually applied by the setup; unset fields are
             skipped, so a partially applied setup restores only what it changed.
         provider (Provider | None): The session provider; its settings restore is skipped when
             session cleanup already deleted it (nothing left to restore).
     """
-    try:
-        if state.settings_editor and (
-            provider is None or _provider_exists(ocp_admin_client=ocp_admin_client, provider=provider)
-        ):
-            state.settings_editor.restore()
-    finally:
-        if state.controller_editor:
-            # Waits until the operator has applied the restored template config, so a
-            # following regular run cannot start against the toehold settings.
-            restore_forklift_controller(
-                editor=state.controller_editor,
-                ocp_admin_client=ocp_admin_client,
-                mtv_namespace=mtv_namespace,
-            )
+    if state.settings_editor and (
+        provider is None or _provider_exists(ocp_admin_client=ocp_admin_client, provider=provider)
+    ):
+        state.settings_editor.restore()

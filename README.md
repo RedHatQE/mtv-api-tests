@@ -460,8 +460,7 @@ Requirements:
 
 - A vSphere source provider with an entry in the hardcoded `TOEHOLD_CONFIG_BY_PROVIDER` map
   in `utilities/toehold.py` (the map carries the appliance placement settings — vCenter names
-  and inventory paths, resolved to managed object IDs at setup — and the template base disk
-  image per provider). No `.providers.json` changes are
+  and inventory paths, resolved to managed object IDs at setup). No `.providers.json` changes are
   needed — the same provider entry serves both transfer paths. Passing `--toehold` with any
   other provider exits with a usage error instead of silently running the regular path.
 - The `mtv-api-tests run` CLI forwards the flag too: `uv run mtv-api-tests run --mode local

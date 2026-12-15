@@ -1441,8 +1441,9 @@ def toehold_appliance(
     ForkliftController CR — the operator owns the controller deployment). The suite then creates
     the provider's CopyApplianceTemplate (the step the UI's disk-transfer finish action
     performs) and waits for the provider controller to build it and run its appliance
-    check. The provider settings and controller template
-    config are restored on session teardown; the feature gate is not. The setup is
+    check. The provider settings are restored on session teardown; the feature gate is
+    not, and no controller template config is patched (the base disk stays at the
+    product default). The setup is
     cluster-wide: no other migration tests should run against the same cluster while it is
     active.
 
@@ -1482,7 +1483,6 @@ def toehold_appliance(
     finally:
         restore_toehold_setup(
             ocp_admin_client=ocp_admin_client,
-            mtv_namespace=mtv_namespace,
             state=state,
             provider=ocp_provider,
         )
