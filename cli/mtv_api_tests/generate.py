@@ -348,6 +348,20 @@ def generate_command(image: str, category: str, explicit_vddk_image: bool = Fals
 
     # Read back the full providers.json for the Job manifest
     providers_json_content = get_providers_json_path().read_text()
+    # The providers file is external, user-authored data: validate the entry
+    # that will be embedded instead of trusting its shape.
+    entry = json.loads(providers_json_content).get(vsphere_key)
+    vddk_image = entry.get("vddk_init_image") if isinstance(entry, dict) else None
+    if explicit_vddk_image and not (isinstance(vddk_image, str) and vddk_image.strip()):
+        console.print(
+            f"[red]Error: --explicit-vddk-image requires a non-empty 'vddk_init_image' in the '{vsphere_key}' "
+            f"entry of {get_providers_json_path()}.[/red]"
+        )
+        console.print(
+            '[yellow]Add "vddk_init_image": "<image>" to that vSphere entry, then re-run generate '
+            "(answer No to the overwrite prompt to keep the entry). The manifest was not written.[/yellow]"
+        )
+        raise typer.Exit(code=1)
     job_yaml, namespace, job_name = generate_job_yaml(
         provider_key=vsphere_key,
         storage_class=storage_class,

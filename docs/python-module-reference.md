@@ -413,7 +413,7 @@ A Typer app installed as the `mtv-api-tests` console script.
 | `run.py` | run tests locally (`uv run pytest`) or as an OpenShift Job |
 | `common.py` | shared prompts and discovery: provider/vendors/VMs/ESXi hosts/storage classes, cluster connection and MTV validation, `build_providers_json()`, `write_providers_json()`, `mask_passwords()`, `generate_job_yaml()` |
 
-`run` accepts `--mode`, `--category`, `--source-provider`, `--destination-provider`, `--storage-class`, `-k/--test-filter`, `--job-yaml`, and `--explicit-vddk-image` (local mode only). `generate` accepts `--image`, `--category`, and `--explicit-vddk-image`.
+`run` accepts `--mode`, `--category`, `--source-provider`, `--destination-provider`, `--storage-class`, `-k/--test-filter`, `--job-yaml`, and `--explicit-vddk-image` (local mode only; rejected with an error in job mode). `generate` accepts `--image`, `--category`, and `--explicit-vddk-image` (exits with an error if the selected vSphere entry has no non-empty `vddk_init_image`).
 
 ## Repository Tooling
 

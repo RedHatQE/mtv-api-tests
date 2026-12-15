@@ -700,7 +700,8 @@ uv run mtv-api-tests generate --category copyoffload --image quay.io/myorg/mtv-a
 # Generate a manifest whose pytest command includes --explicit-vddk-image
 # (the vSphere entry in .providers.json must already contain vddk_init_image,
 # e.g. "registry.example.com/vddk-init-image:8.0.1"; decline the wizard's
-# overwrite prompt for that entry to keep the key)
+# overwrite prompt for that entry to keep the key; generate exits with an
+# error if the entry has no vddk_init_image)
 uv run mtv-api-tests generate --explicit-vddk-image
 
 # Run locally with all options pre-set (no prompts)
@@ -714,7 +715,7 @@ uv run mtv-api-tests run --mode local \
 uv run mtv-api-tests run --mode job --job-yaml /path/to/mtv-api-tests-manifests.yaml
 ```
 
-`run --mode job` applies an existing manifest, so `--explicit-vddk-image` takes effect there only if it was passed to `generate`.
+`run --mode job` applies an existing manifest, so it rejects `--explicit-vddk-image` with an error; pass the flag to `generate` instead.
 
 Use `uv run mtv-api-tests generate --help` or `uv run mtv-api-tests run --help` to see all available flags.
 

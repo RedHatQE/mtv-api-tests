@@ -568,9 +568,10 @@ during investigation.
 
 - `mtv-api-tests generate` walks through an interactive wizard that writes `.providers.json` and `mtv-api-tests-manifests.yaml`,
   with a `--category` option drawn from `TEST_CATEGORIES` (`all`, `copyoffload`, `tier0`, `tier1`, `warm`, `remote`) and an
-  `--explicit-vddk-image` option that appends the pytest flag of the same name to the generated Job command.
+  `--explicit-vddk-image` option that appends the pytest flag of the same name to the generated Job command (generation fails if
+  the selected vSphere entry has no `vddk_init_image`).
 - `mtv-api-tests run` runs the suite either locally (`uv run pytest`) or as an OpenShift Job (`oc apply`), with options for
-  category, source and destination provider keys, storage class, a `-k` test filter, a Job YAML path, and `--explicit-vddk-image` (local mode).
+  category, source and destination provider keys, storage class, a `-k` test filter, a Job YAML path, and `--explicit-vddk-image` (local mode only; rejected with an error in job mode).
 
 `scripts/hooks/` holds local AST-based pre-commit hooks that enforce selected `AGENTS.md` rules. They run from the `repo: local`
 block of `.pre-commit-config.yaml`:

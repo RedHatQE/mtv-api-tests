@@ -293,11 +293,18 @@ def run_command(
         storage_class: OpenShift storage class name (empty for interactive/auto from OCP provider).
         test_filter: Pytest -k filter expression.
         job_yaml: Path to Job YAML file.
-        explicit_vddk_image: Pass --explicit-vddk-image to pytest (local mode only; job mode applies a generated manifest).
+        explicit_vddk_image: Pass --explicit-vddk-image to pytest (local mode only; rejected with job mode).
 
     Raises:
         typer.Exit: On test completion, missing configuration, or error.
     """
+    if mode == "job" and explicit_vddk_image:
+        console.print(
+            "[red]Error: --explicit-vddk-image cannot be applied to an existing manifest in job mode. "
+            "Regenerate it with 'mtv-api-tests generate --explicit-vddk-image'.[/red]"
+        )
+        raise typer.Exit(code=1)
+
     load_dotenv()
 
     if mode == "job":

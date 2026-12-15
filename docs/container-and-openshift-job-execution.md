@@ -315,7 +315,8 @@ uv run mtv-api-tests generate --explicit-vddk-image
 The Job reads `vddk_init_image` from the `.providers.json` mounted from the `Secret`, which `generate` copies from your local `.providers.json` when it writes the manifest.
 Add `"vddk_init_image": "registry.example.com/vddk-init-image:8.0.1"` to the selected vSphere entry before running `generate`; if you edit the file afterwards, run `generate` again.
 When the wizard asks to overwrite the existing vSphere entry, answer **No** — accepting replaces the entry and drops the `vddk_init_image` key you added.
-`generate` does not validate that the key is present.
+When `--explicit-vddk-image` is set, `generate` checks the selected vSphere entry after the providers file is finalized. It exits with an error and does not write the manifest if the entry has no non-empty `vddk_init_image`. Add `"vddk_init_image": "registry.example.com/vddk-init-image:8.0.1"` to that entry and re-run `generate`.
+`run --mode job` rejects `--explicit-vddk-image` with an error, because the flag cannot be applied to an existing manifest; regenerate the manifest with `mtv-api-tests generate --explicit-vddk-image`.
 
 > **Warning:** `CLUSTER_HOST`, `CLUSTER_USERNAME`, `CLUSTER_PASSWORD`, and `CLUSTER_VERIFY_SSL` are not read by
 > the pytest fixtures directly. They exist so the shell can expand them, and so `get_cluster_client()` can pick them

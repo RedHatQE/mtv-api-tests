@@ -871,7 +871,8 @@ effect for non-vSphere providers.
 Both accept `--category` (a pytest marker), and `run` accepts `--source-provider`, `--destination-provider`, `--storage-class`,
 `--test-filter` / `-k`, and `--job-yaml`. `generate` additionally accepts `--image` for the Job container image.
 Both also accept `--explicit-vddk-image`: `generate` appends it to the Job's pytest command and to the local command it prints, and `run --mode local`
-passes it to pytest. `run --mode job` applies an already-generated manifest, so the flag must be given to `generate`.
+passes it to pytest. `generate --explicit-vddk-image` exits with an error if the selected vSphere entry has no non-empty `vddk_init_image`.
+`run --mode job` applies an already-generated manifest and rejects the flag with an error, so give it to `generate`.
 
 Useful entry points for automation and debugging:
 

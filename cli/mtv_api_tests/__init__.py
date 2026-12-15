@@ -66,7 +66,9 @@ def run(
     test_filter: str = typer.Option("", "-k", help="Pytest -k filter (e.g. MTV-559, thin)"),  # noqa: M511
     job_yaml: str = typer.Option(str(JOB_YAML_PATH), help="Path to Job YAML (for --mode job)"),  # noqa: M511
     explicit_vddk_image: bool = typer.Option(  # noqa: M511
-        False, "--explicit-vddk-image", help="Pass --explicit-vddk-image to pytest (--mode local only)"
+        False,
+        "--explicit-vddk-image",
+        help="Pass --explicit-vddk-image to pytest (--mode local only; rejected with --mode job)",
     ),
 ) -> None:
     """Run tests locally or as an OpenShift Job.
@@ -79,7 +81,7 @@ def run(
         storage_class: OpenShift storage class name (empty for interactive).
         test_filter: Pytest -k filter expression.
         job_yaml: Path to Job YAML file (for --mode job).
-        explicit_vddk_image: Pass --explicit-vddk-image to pytest (--mode local only).
+        explicit_vddk_image: Pass --explicit-vddk-image to pytest (--mode local only; rejected with --mode job).
 
     Raises:
         typer.Exit: On test completion or error.
