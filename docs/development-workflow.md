@@ -248,7 +248,7 @@ The `Docs` workflow builds and publishes the site after merge. `Docs Guard` reje
 The generator enforces the invariants this site depends on: each page has exactly one H1, every page appears in `nav.json`, and a `nav.json` slug without a `.md` behind it is a
 build error.
 
-> **Tip:** Because `markdownlint-cli2` excludes `docs/`, the PR build is your structural check on documentation changes — you no longer run the generator yourself. To preview locally, run `uvx pi-docsite==4.18.0 --docs-dir docs --tagline "..."`; its output is gitignored.
+> **Tip:** Because `markdownlint-cli2` excludes `docs/`, the PR build is your structural check on documentation changes — you no longer run the generator yourself. To preview locally, run `uvx pi-docsite@latest --docs-dir docs --tagline "..."`; its output is gitignored.
 
 > **Note:** Search on the site only works when `docs/` is served over HTTP. Browsers block `fetch()` of `search-index.json` over `file://`.
 

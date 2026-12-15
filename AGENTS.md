@@ -17,7 +17,7 @@ because agents trust them over the actual code; changes need user approval.
 | Install dependencies | `uv sync` (never pip) |
 | Lint/format gate (MUST pass before commit, never `--no-verify`) | `pre-commit run --all-files` |
 | Build container | `podman build -f Dockerfile -t mtv-api-tests` |
-| Regenerate docs site locally (preview only — output is gitignored) | `uvx pi-docsite==4.18.0 --docs-dir docs --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."` |
+| Regenerate docs site locally (preview only — output is gitignored) | `uvx pi-docsite@latest --docs-dir docs --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."` |
 
 ## Stack
 

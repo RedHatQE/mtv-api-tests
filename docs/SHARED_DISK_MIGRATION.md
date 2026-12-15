@@ -54,7 +54,7 @@ virt-v2v cannot update `/etc/fstab` for shared disks. This means:
 
 ## Code Architecture
 
-```
+```text
 tests/shared_disk/test_shared_disk_rhel_migration.py          # Main test class (6 test methods)
 ├─> tests/tests_config/config.py             # Test configuration
 ├─> utilities/shared_disk.py                 # Shared disk utilities
@@ -78,7 +78,7 @@ tests/shared_disk/test_shared_disk_rhel_migration.py          # Main test class 
 
 ### High-Level Flow
 
-```
+```text
 1. test_create_storagemap_vm1     → Create storage mapping for VM1
 2. test_create_networkmap_vm1     → Create network mapping for VM1
 3. test_create_plan_vm1           → Create migration plan for VM1 (owner)
@@ -231,7 +231,7 @@ verify_shared_disk_data(
 
 Inside `verify_shared_disk_data()`:
 
-```
+```text
 1. SSH to VM1
    ├─> Mount shared disk (/dev/vdc1 → /mnt/shared_disk)
    ├─> Write test file: echo "Data from VM1" > /mnt/shared_disk/test-vm1.txt
@@ -512,7 +512,7 @@ pytest tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelM
 
 ### Expected Output
 
-```
+```text
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_create_storagemap PASSED
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_create_networkmap PASSED
 tests/shared_disk/test_shared_disk_rhel_migration.py::TestSharedDiskRhelMigration::test_create_plan PASSED
@@ -647,7 +647,7 @@ The test dynamically labels the shared disk **before migration** using VMware Gu
 
 ### Code Architecture
 
-```
+```text
 tests/shared_disk/test_shared_disk_windows_migration.py    # 7-step test class
 ├─> utilities/shared_disk.py
 │   ├─> label_shared_disk_on_source_windows()              # Pre-migration: label via Guest Ops
@@ -663,7 +663,7 @@ tests/shared_disk/test_shared_disk_windows_migration.py    # 7-step test class
 
 ### Test Flow (7 Steps)
 
-```
+```text
 1. test_label_shared_disk        → Label shared NTFS volume via VMware Guest Ops
 2. test_create_storagemap        → Create storage mapping for both VMs
 3. test_create_networkmap        → Create network mapping for both VMs

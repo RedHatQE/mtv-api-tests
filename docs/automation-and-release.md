@@ -739,13 +739,13 @@ The rules that matter for automation:
 - never run the generator in a pull request and never commit its output — `docs-guard.yml` rejects any generated path under `docs/`
 - `docs-guard.yml` also builds the site on every pull request, so a source change that does not build fails before merge instead of leaving production on the previous build
 - a new page needs a `docs/<slug>.md` with exactly one H1 and a matching `nav.json` entry; a slug with no `.md` behind it is a build error
-- `docs.yml` pins the `pi-docsite` version, so the published output changes only when a source or that pin changes
+- `docs.yml` and `docs-guard.yml` run `uvx pi-docsite@latest`, so PR checks and published builds always use the latest release
 - search only works when `docs/` is served over HTTP, because `search-index.json` is fetched with `fetch()`
 
 To preview locally, run the command the workflow runs — its output is ignored by git, so it cannot dirty a working tree:
 
 ```bash
-uvx pi-docsite==4.18.0 --docs-dir docs \
+uvx pi-docsite@latest --docs-dir docs \
   --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."
 ```
 
