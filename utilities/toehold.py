@@ -54,6 +54,7 @@ PROVIDER_COPY_APPLIANCE_SECRETS_TIMEOUT = 300
 # absent here has no appliance configuration: --toehold fails fast for it, and without the
 # flag the regular VDDK transfer path runs unchanged.
 _TOEHOLD_SHARED_CONFIG = {
+    "datacenter": "Datacenter",
     "folder": "/Datacenter/vm",
     "network": "VM Network",
     # Pinned by digest: the appliance template build is not reproducible with a floating tag.
@@ -242,6 +243,7 @@ def patch_forklift_controller(
 
 def patch_provider_copy_appliance_settings(
     provider: Provider,
+    toehold_config: dict[str, Any],
     placement: dict[str, str],
 ) -> ResourceEditor:
     """Patch the provider's copy appliance settings, with backup for restore.
@@ -255,6 +257,8 @@ def patch_provider_copy_appliance_settings(
 
     Args:
         provider (Provider): The source Provider OCP resource.
+        toehold_config (dict[str, Any]): Validated toehold configuration (carries the
+            datacenter name the check appliance deployment requires).
         placement (dict[str, str]): Placement managed object IDs from
             resolve_copy_appliance_placement, keyed by the toehold config keys
             (datastore, folder, network, resource_pool).
@@ -279,6 +283,7 @@ def patch_provider_copy_appliance_settings(
                         # vddkInitImage silently transfers every disk over VDDK even when the
                         # appliance is built and validated.
                         "vddkInitImage": None,
+                        "datacenter": toehold_config["datacenter"],
                         "copyApplianceDatastore": placement["datastore"],
                         "copyApplianceFolder": placement["folder"],
                         "copyApplianceNetwork": placement["network"],
@@ -639,6 +644,7 @@ def apply_toehold_setup(
     # Provider settings next: the assertion below reads them back from the cluster.
     state.settings_editor = patch_provider_copy_appliance_settings(
         provider=ocp_provider,
+        toehold_config=toehold_config,
         placement=placement,
     )
     state.settings_editor.update(backup_resources=True)
