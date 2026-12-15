@@ -145,7 +145,8 @@ def wait_for_conversion_phase(conversion: Conversion, phase: str, timeout: int) 
     Polls the Conversion CR status until the phase matches the expected
     value. Useful for timing cancel operations (wait for Running before
     canceling). Raises ConversionError if the conversion reaches a
-    different terminal phase before the target.
+    different terminal phase before the target; errors include any
+    Critical conditions present.
 
     Args:
         conversion (Conversion): The Conversion CR to monitor.
@@ -157,6 +158,7 @@ def wait_for_conversion_phase(conversion: Conversion, phase: str, timeout: int) 
             than the target, or if the timeout expires.
     """
     last_phase = ""
+    detail = ""
 
     try:
         for sample in TimeoutSampler(
@@ -173,18 +175,20 @@ def wait_for_conversion_phase(conversion: Conversion, phase: str, timeout: int) 
                 LOGGER.info(f"Conversion '{conversion.name}' reached phase '{phase}'")
                 return
 
+            critical_messages = _critical_condition_messages(status=sample)
+            detail = f" Critical conditions: {'; '.join(critical_messages)}" if critical_messages else ""
             if current_phase in CONVERSION_TERMINAL_PHASES:
                 raise ConversionError(
                     conversion_name=conversion.name,
                     phase=current_phase,
-                    message=f"Reached terminal phase '{current_phase}' before target phase '{phase}'",
+                    message=f"Reached terminal phase '{current_phase}' before target phase '{phase}'.{detail}",
                 )
 
     except TimeoutExpiredError as err:
         raise ConversionError(
             conversion_name=conversion.name,
             phase=last_phase or "Unknown",
-            message=f"Did not reach phase '{phase}' within {timeout}s",
+            message=f"Did not reach phase '{phase}' within {timeout}s.{detail}",
         ) from err
 
 

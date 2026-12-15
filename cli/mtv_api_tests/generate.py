@@ -269,12 +269,13 @@ def _gather_ocp_storage_class() -> tuple[dict[str, str], str, str]:
 # ---------------------------------------------------------------------------
 
 
-def generate_command(image: str, category: str) -> None:
+def generate_command(image: str, category: str, explicit_vddk_image: bool = False) -> None:
     """Interactive wizard to generate .providers.json and mtv-api-tests-manifests.yaml for MTV tests.
 
     Args:
         image: Container image for OCP Job.
         category: Pre-selected test category (empty for interactive).
+        explicit_vddk_image: Add --explicit-vddk-image to the generated pytest commands.
 
     Raises:
         typer.Exit: On user abort, invalid input, or connection failure.
@@ -355,6 +356,7 @@ def generate_command(image: str, category: str) -> None:
         ocp_creds=ocp_creds,
         providers_json_content=providers_json_content,
         test_filter=test_filter,
+        explicit_vddk_image=explicit_vddk_image,
     )
     _write_secret_file(JOB_YAML_PATH, job_yaml)
     console.print(f"  [green]Wrote {JOB_YAML_PATH}[/green]")
@@ -365,6 +367,8 @@ def generate_command(image: str, category: str) -> None:
         local_cmd += f" --category {resolved_category}"
     if test_filter:
         local_cmd += f" --test-filter {shlex.quote(test_filter)}"
+    if explicit_vddk_image:
+        local_cmd += " --explicit-vddk-image"
 
     console.print(
         Panel(
