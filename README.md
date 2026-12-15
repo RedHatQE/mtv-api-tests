@@ -699,9 +699,9 @@ uv run mtv-api-tests generate --category copyoffload --image quay.io/myorg/mtv-a
 
 # Generate a manifest whose pytest command includes --explicit-vddk-image
 # (the vSphere entry in .providers.json must already contain vddk_init_image,
-# e.g. "registry.example.com/vddk-init-image:8.0.1"; decline the wizard's
-# overwrite prompt for that entry to keep the key; generate exits with an
-# error if the entry has no vddk_init_image)
+# e.g. "registry.example.com/vddk-init-image:8.0.1"; generate carries the key
+# forward when overwriting the entry and exits with an error if it has no
+# vddk_init_image)
 uv run mtv-api-tests generate --explicit-vddk-image
 
 # Run locally with all options pre-set (no prompts)

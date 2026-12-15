@@ -264,6 +264,19 @@ def _gather_ocp_storage_class() -> tuple[dict[str, str], str, str]:
     return job_creds, storage_class, ocp_version
 
 
+def _usable_vddk_image(entry: Any) -> str | None:
+    """Return the entry's vddk_init_image when it is a non-blank string.
+
+    Args:
+        entry: A provider entry from the providers JSON (shape not trusted).
+
+    Returns:
+        The image string, or None when the entry or image is unusable.
+    """
+    image = entry.get("vddk_init_image") if isinstance(entry, dict) else None
+    return image if isinstance(image, str) and image.strip() else None
+
+
 # ---------------------------------------------------------------------------
 # Command
 # ---------------------------------------------------------------------------
@@ -340,6 +353,20 @@ def generate_command(image: str, category: str, explicit_vddk_image: bool = Fals
         console.print("[yellow]Aborted.[/yellow]")
         raise typer.Exit()
 
+    # Carry a usable vddk_init_image forward: the wizard-built entry lacks it,
+    # and the overwrite write must not destroy a saved image.
+    if explicit_vddk_image:
+        providers_path = get_providers_json_path()
+        existing_entry = None
+        if providers_path.exists():
+            try:
+                existing_entry = json.loads(providers_path.read_text()).get(vsphere_key)
+            except json.JSONDecodeError:
+                existing_entry = None
+        carried_image = _usable_vddk_image(existing_entry)
+        if carried_image:
+            vsphere_config["vddk_init_image"] = carried_image
+
     # Write provider entries (both vSphere and OCP)
     if not write_providers_json(vsphere_key, vsphere_config):
         console.print("[dim]vSphere provider unchanged.[/dim]")
@@ -351,15 +378,14 @@ def generate_command(image: str, category: str, explicit_vddk_image: bool = Fals
     # The providers file is external, user-authored data: validate the entry
     # that will be embedded instead of trusting its shape.
     entry = json.loads(providers_json_content).get(vsphere_key)
-    vddk_image = entry.get("vddk_init_image") if isinstance(entry, dict) else None
-    if explicit_vddk_image and not (isinstance(vddk_image, str) and vddk_image.strip()):
+    if explicit_vddk_image and not _usable_vddk_image(entry):
         console.print(
             f"[red]Error: --explicit-vddk-image requires a non-empty 'vddk_init_image' in the '{vsphere_key}' "
             f"entry of {get_providers_json_path()}.[/red]"
         )
         console.print(
-            '[yellow]Add "vddk_init_image": "<image>" to that vSphere entry, then re-run generate '
-            "(answer No to the overwrite prompt to keep the entry). The manifest was not written.[/yellow]"
+            '[yellow]Add "vddk_init_image": "<image>" to that vSphere entry, then re-run generate. '
+            "The manifest was not written.[/yellow]"
         )
         raise typer.Exit(code=1)
     job_yaml, namespace, job_name = generate_job_yaml(
