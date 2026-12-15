@@ -13,7 +13,7 @@ generated files are not tracked, so a pull request has nothing to rebuild and no
 To preview the site locally (the output is gitignored, so it cannot dirty the tree):
 
 ```bash
-uvx pi-docsite==4.18.0 --docs-dir docs \
+uvx pi-docsite@latest --docs-dir docs \
   --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."
 ```
 

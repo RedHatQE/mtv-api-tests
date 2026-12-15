@@ -76,5 +76,5 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
       - name: Build the site from the sources
         run: >-
-          uvx pi-docsite==4.18.0 --docs-dir docs
+          uvx pi-docsite@latest --docs-dir docs
           --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."
