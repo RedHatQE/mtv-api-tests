@@ -30,6 +30,7 @@ LOGGER = get_logger(__name__)
 # VDDK_IMAGE env var when the provider setting is empty. Both must be clear for the appliance
 # to be used, so the toehold setup asserts on them.
 VDDK_INIT_IMAGE_SETTING = "vddkInitImage"
+UI_DISK_TRANSFER_METHOD_ANNOTATION = "forklift.konveyor.io/ui-disk-transfer-method"
 GLOBAL_VDDK_IMAGE_ENV = "VDDK_IMAGE"
 
 # The forklift operator rolls the controller deployment when its CR changes; used for
@@ -244,8 +245,9 @@ def patch_provider_copy_appliance_settings(
 ) -> ResourceEditor:
     """Patch the provider's copy appliance settings, with backup for restore.
 
-    Mirrors the UI copy-appliance flow: the provider settings carry the placement managed
-    object IDs, and the provider controller derives the CopyApplianceTemplate from them.
+    Mirrors the UI copy-appliance flow: the disk-transfer-method annotation and the
+    provider settings carrying the placement managed object IDs together drive the
+    provider controller to create the CopyApplianceTemplate from them.
 
     The provider's vddkInitImage is cleared in the same patch: the product gives VDDK
     priority over the copy appliance, so otherwise the appliance is validated but never used.
@@ -262,6 +264,13 @@ def patch_provider_copy_appliance_settings(
     return ResourceEditor(
         patches={
             provider: {
+                # Same annotation the UI sets for a copy-appliance provider: the controller
+                # gates the template creation on it.
+                "metadata": {
+                    "annotations": {
+                        UI_DISK_TRANSFER_METHOD_ANNOTATION: "copy-appliance",
+                    }
+                },
                 "spec": {
                     "settings": {
                         # A merge-patch null deletes the key. The product gives VDDK priority
@@ -274,7 +283,7 @@ def patch_provider_copy_appliance_settings(
                         "copyApplianceNetwork": placement["network"],
                         "copyApplianceResourcePool": placement["resource_pool"],
                     }
-                }
+                },
             }
         }
     )
