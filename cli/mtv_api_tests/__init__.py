@@ -39,17 +39,21 @@ def main(ctx: typer.Context) -> None:
 def generate(
     image: str = typer.Option(DEFAULT_TEST_IMAGE, help="Container image for OCP Job"),  # noqa: M511
     category: str = typer.Option("", help=f"Test category ({', '.join(TEST_CATEGORIES)})"),  # noqa: M511
+    explicit_vddk_image: bool = typer.Option(  # noqa: M511
+        False, "--explicit-vddk-image", help="Add --explicit-vddk-image to the generated pytest command"
+    ),
 ) -> None:
     """Interactive wizard to generate .providers.json and mtv-api-tests-manifests.yaml for MTV tests.
 
     Args:
         image: Container image for OCP Job.
         category: Pre-selected test category (empty for interactive).
+        explicit_vddk_image: Add --explicit-vddk-image to the generated pytest command.
 
     Raises:
         typer.Exit: On user abort or invalid input.
     """
-    generate_command(image=image, category=category)
+    generate_command(image=image, category=category, explicit_vddk_image=explicit_vddk_image)
 
 
 @app.command()
@@ -61,6 +65,11 @@ def run(
     storage_class: str = typer.Option("", help="OpenShift storage class name"),  # noqa: M511
     test_filter: str = typer.Option("", "-k", help="Pytest -k filter (e.g. MTV-559, thin)"),  # noqa: M511
     job_yaml: str = typer.Option(str(JOB_YAML_PATH), help="Path to Job YAML (for --mode job)"),  # noqa: M511
+    explicit_vddk_image: bool = typer.Option(  # noqa: M511
+        False,
+        "--explicit-vddk-image",
+        help="Pass --explicit-vddk-image to pytest (--mode local only; rejected with --mode job)",
+    ),
 ) -> None:
     """Run tests locally or as an OpenShift Job.
 
@@ -72,6 +81,7 @@ def run(
         storage_class: OpenShift storage class name (empty for interactive).
         test_filter: Pytest -k filter expression.
         job_yaml: Path to Job YAML file (for --mode job).
+        explicit_vddk_image: Pass --explicit-vddk-image to pytest (--mode local only; rejected with --mode job).
 
     Raises:
         typer.Exit: On test completion or error.
@@ -84,6 +94,7 @@ def run(
         storage_class=storage_class,
         test_filter=test_filter,
         job_yaml=job_yaml,
+        explicit_vddk_image=explicit_vddk_image,
     )
 
 

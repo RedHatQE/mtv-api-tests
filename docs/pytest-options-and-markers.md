@@ -476,7 +476,7 @@ And it protects worker-shared setup where needed. For example, the `virtctl_bina
 
 ## Suite-specific pytest options
 
-`conftest.py` registers seven custom options across six groups. All of them are real flags you can pass on any run.
+`conftest.py` registers eight custom options across six groups. All of them are real flags you can pass on any run.
 
 ```python
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -496,6 +496,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--providers-json",
         help="Path to providers JSON configuration file. Falls back to PROVIDERS_JSON_PATH env var, then .providers.json",
         default=None,
+    )
+    providers_group.addoption(
+        "--explicit-vddk-image",
+        action="store_true",
+        help=("Supply the VDDK init image from the provider's vddk_init_image config instead of omitting the field"),
     )
 
     mtv_upgrade_group = parser.getgroup(name="MTV Upgrade")
@@ -528,6 +533,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 | --- | --- | --- |
 | `--analyze-with-ai` | `Analyze with AI` | Enriches the JUnit XML after a failing run. Disabled automatically when `ROOTCOZ_SERVER_URL` is unset or in dry-run mode |
 | `--providers-json PATH` | `Providers` | Path to the providers file. Falls back to `PROVIDERS_JSON_PATH`, then `.providers.json`; a missing file raises `FileNotFoundError` |
+| `--explicit-vddk-image` | `Providers` | Supplies the VDDK init image from the selected provider's `vddk_init_image` instead of omitting the field. `mtv-api-tests generate --explicit-vddk-image` appends it to the generated Job's pytest command |
 | `--skip-data-collector` | `DataCollector` | Skips failure data collection: no `resources.json` dump and no must-gather capture |
 | `--data-collector-path PATH` | `DataCollector` | Output directory; default `.data-collector`. Wiped at session start, written at session finish |
 | `--skip-teardown` | `Teardown` | Preserves resources after the run instead of deleting them |

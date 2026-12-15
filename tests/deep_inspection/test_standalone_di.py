@@ -9,7 +9,6 @@ from pytest_testconfig import config as py_config
 
 from exceptions.exceptions import ConversionError
 from utilities.deep_inspection import (
-    VDDK_IMAGE_NOT_SET_CONDITION,
     cancel_conversion,
     create_conversion_resource,
     verify_di_results,
@@ -17,7 +16,6 @@ from utilities.deep_inspection import (
     wait_for_conversion_phase,
     wait_for_conversion_pods,
     wait_for_conversion_pods_cleanup,
-    wait_for_critical_conditions,
     wait_for_di_snapshot,
     wait_for_di_snapshot_cleanup,
 )
@@ -53,10 +51,11 @@ class TestStandaloneDeepInspection:
         filesystem, and check results. There is no induced failure.
 
     Prerequisites:
-        Register a vSphere source provider and an OpenShift destination with
-        MTV installed. Prepare a connection Secret for the source VM
-        (endpoint URL, credentials, and certificate fingerprint) and know
-        the VDDK container image to use for the inspection pod. Use a
+        Register a vSphere source provider and an OpenShift destination
+        with MTV installed. Prepare a connection Secret for the source VM
+        (endpoint URL, credentials, and certificate fingerprint); run with
+        --explicit-vddk-image to supply the VDDK image for the inspection pod
+        from the provider config. Use a
         disposable Linux VM whose disks can be snapshotted (snapshots are
         created and removed during inspection). Have permission to create a
         Conversion CR in a target namespace.
@@ -65,7 +64,7 @@ class TestStandaloneDeepInspection:
         1. Prepare the source VM and confirm it is visible in Forklift
            inventory; note its inventory ID.
         2. Create a DeepInspection Conversion CR for the VM, referencing the
-           connection Secret and the VDDK image. Confirm the CR is created.
+           connection Secret. Confirm the CR is created.
         3. Wait for the inspection pipeline to complete and check the
            Conversion reaches Succeeded.
         4. Verify the inspection results on the Conversion CR: OS name and
@@ -127,13 +126,15 @@ class TestStandaloneDICancel:
         no stale state blocks later inspections.
 
     Prerequisites:
-        Register a vSphere source provider and an OpenShift destination with
-        MTV installed. Prepare a connection Secret for the source VM
-        (endpoint URL, credentials, and certificate fingerprint) and know
-        the VDDK container image for the inspection pod. Use a disposable
-        Linux VM whose disks can be snapshotted, and expect the inspection to
-        run long enough to be caught in the Running phase. Have permission to
-        create and patch Conversion CRs in a target namespace.
+        Register a vSphere source provider and an OpenShift destination
+        with MTV installed. Prepare a connection Secret for the source VM
+        (endpoint URL, credentials, and certificate fingerprint); run with
+        --explicit-vddk-image to supply the VDDK image for the inspection pod
+        from the provider config. Use a
+        disposable Linux VM whose disks can be snapshotted, and expect the
+        inspection to run long enough to be caught in the Running phase.
+        Have permission to create and patch Conversion CRs in a target
+        namespace.
 
     Test plan:
         1. Prepare the source VM and confirm it is visible in Forklift
@@ -201,7 +202,7 @@ class TestStandaloneDICancel:
         self,
         di_resolved_vm: dict[str, Any],
         di_connection_secret: Secret,
-        di_vddk_image: str,
+        vddk_init_image: str | None,
         fixture_store: dict[str, Any],
         ocp_admin_client: "DynamicClient",
         target_namespace: str,
@@ -213,7 +214,7 @@ class TestStandaloneDICancel:
             connection_secret=di_connection_secret,
             vm_id=di_resolved_vm["id"],
             vm_name=di_resolved_vm["name"],
-            vddk_image=di_vddk_image,
+            vddk_image=vddk_init_image,
             target_namespace=target_namespace,
         )
         assert self.rerun_conversion
@@ -229,79 +230,3 @@ class TestStandaloneDICancel:
     def test_rerun_verify_results(self, di_vm_name: str) -> None:
         """Verify the re-run DI produced valid inspection results."""
         verify_di_results(conversion=self.rerun_conversion, vm_name=di_vm_name)
-
-
-@pytest.mark.parametrize(
-    "class_plan_config",
-    [
-        pytest.param(
-            py_config["tests_params"]["test_standalone_di_vsphere"],
-        ),
-    ],
-    indirect=True,
-    ids=["standalone-di-validation-vsphere"],
-)
-@pytest.mark.incremental
-@pytest.mark.tier1
-@pytest.mark.deep_inspection
-@pytest.mark.vsphere
-class TestStandaloneDIValidation:
-    """A DeepInspection Conversion missing its VDDK image must be rejected with a Critical condition.
-
-    Purpose/Regression:
-        Creating a DeepInspection Conversion CR without the required
-        vddkImage field must not run the inspection: the controller must set
-        a Critical condition (VDDKImageNotSet) and keep the Conversion out of
-        Running and Succeeded phases. The failure path is the missing field
-        itself — validation must block the pipeline.
-
-    Prerequisites:
-        Register a vSphere source provider and an OpenShift destination with
-        MTV installed. Prepare a connection Secret for the source VM
-        (endpoint URL, credentials, and certificate fingerprint). Use a
-        disposable Linux VM visible in Forklift inventory. Have permission
-        to create a Conversion CR in a target namespace.
-
-    Test plan:
-        1. Prepare the source VM and confirm it is visible in Forklift
-           inventory.
-        2. Create a DeepInspection Conversion CR for the VM that omits the
-           vddkImage field. Confirm the CR is created.
-        3. Wait for the controller's validation and check that the
-           Conversion has a Critical VDDKImageNotSet condition and that its
-           phase, sampled when the Critical condition appears, is neither
-           Running nor Succeeded. The Conversion CR is removed with the
-           run.
-
-    Expected result:
-        The Conversion is blocked with a Critical VDDKImageNotSet condition
-        and has not reached Running or Succeeded at that point. On failure,
-        inspect the Conversion CR's conditions and phase and the forklift
-        controller logs for the validation decision.
-    """
-
-    conversion: Conversion
-
-    def test_create_invalid_conversion(self, di_invalid_conversion_resource: Conversion) -> None:
-        """Create a DeepInspection Conversion CR without vddkImage."""
-        self.__class__.conversion = di_invalid_conversion_resource
-        assert self.conversion
-
-    @pytest.mark.usefixtures("class_plan_config")
-    def test_verify_validation_error(self) -> None:
-        """Verify controller sets Critical condition for missing vddkImage."""
-        critical_conditions, phase = wait_for_critical_conditions(
-            conversion=self.conversion,
-            timeout=py_config["plan_wait_timeout"],
-        )
-
-        condition_types = [c.get("type") for c in critical_conditions]
-        assert VDDK_IMAGE_NOT_SET_CONDITION in condition_types, (
-            f"Conversion '{self.conversion.name}' expected {VDDK_IMAGE_NOT_SET_CONDITION} condition, "
-            f"got: {condition_types}"
-        )
-
-        assert phase not in {Conversion.Status.RUNNING, Conversion.Status.SUCCEEDED}, (
-            f"Conversion '{self.conversion.name}' should not reach Running or Succeeded with validation errors, "
-            f"got phase '{phase}'"
-        )

@@ -918,6 +918,7 @@ def _build_pytest_command(
     provider_key: str,
     storage_class: str,
     insecure_verify_skip: str,
+    explicit_vddk_image: bool = False,
 ) -> str:
     """Build the pytest command string for the Job container.
 
@@ -927,10 +928,12 @@ def _build_pytest_command(
         provider_key: Provider key from .providers.json.
         storage_class: OCP storage class name.
         insecure_verify_skip: Whether to skip SSL verification ('true' or 'false').
+        explicit_vddk_image: Append --explicit-vddk-image so the provider's vddk_init_image is used.
 
     Returns:
         Shell command string for pytest execution.
     """
+    explicit_vddk_flag = " \\\n              --explicit-vddk-image" if explicit_vddk_image else ""
     return (
         f"uv run pytest {marker_flag}{filter_flag}\\\n"
         f"              -v \\\n"
@@ -938,6 +941,7 @@ def _build_pytest_command(
         f"              --tc=storage_class:{storage_class} \\\n"
         f'              --tc=cluster_host:"$CLUSTER_HOST" \\\n'
         f"              --tc=insecure_verify_skip:{insecure_verify_skip}"
+        f"{explicit_vddk_flag}"
     )
 
 
@@ -1021,6 +1025,7 @@ def generate_job_yaml(
     ocp_creds: dict[str, str],
     providers_json_content: str,
     test_filter: str = "",
+    explicit_vddk_image: bool = False,
 ) -> tuple[str, str, str]:
     """Generate a self-contained YAML with Namespace + Secret + Job for MTV tests.
 
@@ -1038,6 +1043,7 @@ def generate_job_yaml(
         ocp_creds: OCP credential dict with 'host', 'username', 'password' keys.
         providers_json_content: Raw JSON content of .providers.json.
         test_filter: Optional pytest -k filter expression.
+        explicit_vddk_image: Add --explicit-vddk-image to the Job's pytest command.
 
     Returns:
         Tuple of (yaml_content, namespace, job_name).
@@ -1069,6 +1075,7 @@ def generate_job_yaml(
         provider_key=provider_key,
         storage_class=storage_class,
         insecure_verify_skip=insecure_verify_skip,
+        explicit_vddk_image=explicit_vddk_image,
     )
     job_spec = _build_job_spec(
         image=image,

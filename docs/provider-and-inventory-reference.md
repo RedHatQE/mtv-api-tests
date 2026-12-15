@@ -91,7 +91,7 @@ provider_args = {
 | `fqdn` | Used by the CA certificate helper, and as the SDK `host` for vSphere and Hyper-V |
 | `storage_class` | Destination default for `get_storage_migration_map()`, OpenShift entries only |
 
-The `Provider` CR always receives `vddk_init_image` and `sdk_endpoint` from the optional `vddk_init_image` and `endpoint_type` keys (`utilities/utils.py:544`).
+The `Provider` CR receives `sdk_endpoint` from the optional `endpoint_type` key. The `vddkInitImage` field is omitted unless `--explicit-vddk-image` sends the optional `vddk_init_image` key.
 
 ### Per-Provider Configuration Fields
 
@@ -207,7 +207,6 @@ In practice, `BaseProvider` gives the suite six important guarantees:
   (`libs/providers/vmware.py:2046`).
 - If `copyoffload.esxi_clone_method` is set to `ssh`, `update_provider_clone_method()` patches the MTV `Provider` CR to set `spec.settings.esxiCloneMethod` and waits up to 180
   seconds for `Validated=True` (`libs/providers/vmware.py:109`).
-- When copy-offload is configured, the source `Provider` CR also gets the annotation `forklift.konveyor.io/empty-vddk-init-image: yes` (`utilities/utils.py:533`).
 - Standard network and storage mappings come from `VsphereForkliftInventory`. Copy-offload storage mappings can bypass inventory and use explicit datastore IDs instead.
 - It is the only provider that implements shared-disk handling: `relink_shared_disks()`, `find_shared_vmdk_paths()`, and `reattach_orphaned_vmdk()`. `prepared_plan` refuses
   `migrate_shared_disks` for any other provider type (`conftest.py:1296`).

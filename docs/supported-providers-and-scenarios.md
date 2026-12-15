@@ -281,7 +281,7 @@ In practice:
 | Comprehensive | Dedicated files and classes | Plan options such as static IP preservation, custom VM namespaces, PVC naming templates, labels, affinity, node placement |
 | Copy-offload | `@pytest.mark.copyoffload` | XCOPY coverage across disk types, snapshots, datastores, RDM disks, naming, dedicated migration hosts, scale, concurrency |
 | Shared disk | `@pytest.mark.shared_disk` | `migrateSharedDisks` ownership between an owner VM and a consumer VM, for RHEL and Windows guests |
-| Deep inspection | `@pytest.mark.deep_inspection` | The `Conversion` CR lifecycle: standalone, cancel, validation conditions, and plan-driven concerns blocking migration |
+| Deep inspection | `@pytest.mark.deep_inspection` | The `Conversion` CR lifecycle: standalone, cancel, and plan-driven concerns blocking migration |
 | LUKS | `tests/luks/` plus `-k luks` | LUKS-encrypted disk migration, plus the expected failure path with a wrong passphrase |
 | XFS | `xfs_compatibility` scenario key | XFS v4 compatibility for cold and warm migrations, verified with `xfs_info` in the guest |
 | Hooks | `tests/hooks/` | A pre-hook success plus post-hook failure scenario, and an AAP-based hook scenario |
@@ -409,7 +409,7 @@ multi-datastore, mixed datastore, 10 mixed disks, warm copy-offload, and the 5-V
 - **Shared disk.** `tests/shared_disk/` migrates an owner VM with `migrateSharedDisks: True` and a consumer VM with it
   `False`, then verifies the shared disk data on both.
 - **Deep inspection.** `tests/deep_inspection/` drives Forklift `Conversion` resources: standalone conversion with cancel
-  and validation-condition cases, plus a plan-driven case where inspection concerns must block a warm migration.
+  and re-run cases, plus a plan-driven case where inspection concerns must block a warm migration.
 - **Plan lifecycle.** `tests/plan_lifecycle/test_plan_archive_pvc_cleanup.py` fails a plan in the post-hook stage, archives
   it, and waits for the leftover PVCs and DataVolumes to disappear.
 - **Upgrade.** `tests/upgrade/test_upgrade_migration.py` creates StorageMap, NetworkMap, and Plan on the pre-upgrade

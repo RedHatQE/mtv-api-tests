@@ -215,9 +215,8 @@ ready in Forklift, and only then opens the matching provider SDK wrapper.
         secret_namespace=namespace,
         url=source_provider_data_copy["api_url"],
         provider_type=source_provider_data_copy["type"],
-        vddk_init_image=source_provider_data_copy.get("vddk_init_image"),
+        vddk_init_image=vddk_init_image,
         sdk_endpoint=source_provider_data_copy.get("endpoint_type"),
-        annotations=provider_annotations or None,
     )
     # OVA (NFS-based) can transiently report ConnectionFailed while NFS initializes;
     # allow retry until timeout instead of failing immediately.
@@ -249,8 +248,8 @@ A few important details come from this design:
   needs it.
 - CA certificate placement is a parameter, not a second code path: `create_source_provider(ca_cert_key=...)` selects the secret
   data key, which is how `tests/cold/test_ca_crt_migration.py` exercises the `ca.crt` field.
-- Copy-offload vSphere providers get the `forklift.konveyor.io/empty-vddk-init-image: "yes"` annotation and pass the
-  `copyoffload` block into the provider wrapper.
+- Copy-offload vSphere providers pass the `copyoffload` block into the provider wrapper; the `offloadPlugin` in the
+  `StorageMap` (not any provider-level VDDK setting) selects the copy-offload data path.
 - The `ConnectionError` raised when `_source_provider.test` fails reports what the check actually established, which differs by
   provider. For the providers that set a `host` argument - Hyper-V and vSphere connect to the provider's `fqdn`, RHV and
   OpenStack to its `api_url` - the message names the endpoint the wrapper dialed. OVA never reaches this failure path:

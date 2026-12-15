@@ -853,9 +853,11 @@ That means an external pipeline can use the repository in layers:
 `tox.toml` also carries an `unused-code` environment that runs `pyutils-unusedcode --exclude-function-prefixes pytest_`, which is useful as a
 periodic dead-code sweep even though nothing in the repo depends on it.
 
-The repo adds pytest switches in `conftest.py` too: `--analyze-with-ai`, `--providers-json`, `--skip-data-collector`, `--data-collector-path`,
-`--skip-teardown`, and `--openshift-python-wrapper-log-debug`. Those are useful knobs for external jobs, but they are not pipeline definitions
-by themselves.
+The repo adds pytest switches in `conftest.py` too: `--analyze-with-ai`, `--providers-json`, `--explicit-vddk-image`, `--skip-data-collector`,
+`--data-collector-path`, `--skip-teardown`, and `--openshift-python-wrapper-log-debug`. Those are useful knobs for external jobs, but they are not
+pipeline definitions by themselves. Pass `--explicit-vddk-image` (directly or via `PYTEST_ADDOPTS`) for any job that must supply the VDDK
+image from the provider config — including upgrade jobs that create their Provider and Plan before upgrading. The flag has no
+effect for non-vSphere providers.
 
 ## The `mtv-api-tests` CLI
 
@@ -868,6 +870,9 @@ by themselves.
 
 Both accept `--category` (a pytest marker), and `run` accepts `--source-provider`, `--destination-provider`, `--storage-class`,
 `--test-filter` / `-k`, and `--job-yaml`. `generate` additionally accepts `--image` for the Job container image.
+Both also accept `--explicit-vddk-image`: `generate` appends it to the Job's pytest command and to the local command it prints, and `run --mode local`
+passes it to pytest. `generate --explicit-vddk-image` exits with an error if the selected vSphere entry has no non-empty `vddk_init_image`.
+`run --mode job` applies an already-generated manifest and rejects the flag with an error, so give it to `generate`.
 
 Useful entry points for automation and debugging:
 

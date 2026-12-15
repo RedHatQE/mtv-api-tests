@@ -184,7 +184,7 @@ helpers `ensure_secure_shared_lock_dir()`, `get_forkliftcontroller_populator_inf
 Deep Inspection (`Conversion` CR) lifecycle for both standalone and plan-driven DI: `create_di_connection_secret()`, `create_conversion_resource()`, `wait_for_conversion_phase()`,
 `wait_for_conversion_complete()`, `cancel_conversion()`, `wait_for_conversion_pods()`, `wait_for_conversion_pods_cleanup()`, `wait_for_di_snapshot()`,
 `wait_for_di_snapshot_cleanup()`, `verify_di_results()`, `verify_captured_di_results()`, `verify_di_concerns_block_migration()`, `get_plan_conversion_crs()`,
-`wait_for_critical_conditions()`, `create_di_capture_callback()`.
+`create_di_capture_callback()`.
 
 ### `utilities/upgrade.py`
 
@@ -413,7 +413,7 @@ A Typer app installed as the `mtv-api-tests` console script.
 | `run.py` | run tests locally (`uv run pytest`) or as an OpenShift Job |
 | `common.py` | shared prompts and discovery: provider/vendors/VMs/ESXi hosts/storage classes, cluster connection and MTV validation, `build_providers_json()`, `write_providers_json()`, `mask_passwords()`, `generate_job_yaml()` |
 
-`run` accepts `--mode`, `--category`, `--source-provider`, `--destination-provider`, `--storage-class`, `-k/--test-filter`, and `--job-yaml`.
+`run` accepts `--mode`, `--category`, `--source-provider`, `--destination-provider`, `--storage-class`, `-k/--test-filter`, `--job-yaml`, and `--explicit-vddk-image` (local mode only; rejected with an error in job mode). `generate` accepts `--image`, `--category`, and `--explicit-vddk-image` (exits with an error if the selected vSphere entry has no non-empty `vddk_init_image`).
 
 ## Repository Tooling
 

@@ -275,7 +275,7 @@
                 },
                 "vddk_init_image": {
                   "type": "string",
-                  "description": "Container image reference for the VDDK init container used during vSphere migrations (e.g. 'quay.io/rh-openshift-mtv/vddk-init-image:8.0.1')."
+                  "description": "Container image reference for the VDDK init container (e.g. 'registry.example.com/vddk-init-image:8.0.1'). Only used when the suite runs with --explicit-vddk-image."
                 },
                 "clone_provider": {
                   "type": "string",
