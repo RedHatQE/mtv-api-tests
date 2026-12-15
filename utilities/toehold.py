@@ -17,6 +17,7 @@ from timeout_sampler import TimeoutSampler, TimeoutExpiredError
 
 from utilities.copyoffload_constants import FORKLIFT_CONTROLLER_NAME
 from utilities.naming import K8S_NAME_MAX_LENGTH
+from utilities.resources import create_and_store_resource
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
@@ -42,9 +43,9 @@ FORKLIFT_CONTROLLER_ROLLOUT_TIMEOUT = 600
 COPY_APPLIANCE_TEMPLATE_TIMEOUT = 1800
 COPY_APPLIANCE_CHECK_TIMEOUT = 1800
 
-# The provider controller creates the CopyApplianceTemplate asynchronously after the settings
-# patch and the feature gate are in place (the operator may still be rolling the controller).
-COPY_APPLIANCE_TEMPLATE_CREATE_TIMEOUT = 600
+# The provider controller generates the copy appliance SSH secrets asynchronously after the
+# settings patch; the CAT controller fails terminally if it runs before they exist.
+PROVIDER_COPY_APPLIANCE_SECRETS_TIMEOUT = 300
 
 # Hardcoded toehold (copy appliance) configuration, keyed by source provider name. The
 # appliance placement (resource pool, datastore, folder, network) belongs to a specific
@@ -421,41 +422,98 @@ def resolve_copy_appliance_placement(
     }
 
 
-def wait_provider_copy_appliance_template(
+def create_provider_copy_appliance_template(
     ocp_admin_client: DynamicClient,
+    toehold_config: dict[str, Any],
+    placement: dict[str, str],
+    fixture_store: dict[str, Any],
     provider: Provider,
-) -> None:
-    """Wait until the provider controller has created and built the copy appliance template.
+) -> CopyApplianceTemplate:
+    """Create the provider's CopyApplianceTemplate once its SSH secrets exist.
 
-    The template is created and owned by the provider controller from the provider's copy
-    appliance settings (the same flow as the UI); the suite never creates it. Waits for the
-    fixed-name template to appear, then for its build and the provider appliance check.
+    The template is created by the API (this suite), completing the setup the same way the
+    UI's disk-transfer finish action does; the provider controller does not create it on its
+    own. The name is fixed: the provider controller's appliance check, the plan controller
+    and the template sync all look it up as <provider>-copy-appliance-template in the
+    provider's namespace. The body is built explicitly (kind_dict) because the schema
+    identifies the placement resources by managed object ID, while the generated
+    ocp_resources class still models the older string fields.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
+        toehold_config (dict[str, Any]): Validated toehold configuration.
+        placement (dict[str, str]): Placement managed object IDs from
+            resolve_copy_appliance_placement, keyed by the toehold config keys
+            (datastore, folder, network, resource_pool).
+        fixture_store (dict[str, Any]): Session fixture store for resource tracking.
+        provider (Provider): The source Provider OCP resource.
+
+    Returns:
+        CopyApplianceTemplate: The created CopyApplianceTemplate resource.
+
+    Raises:
+        TimeoutExpiredError: If the provider does not name its copy appliance SSH secrets in
+            time.
+        ValueError: If a template with that name already exists in the provider namespace.
+    """
+    _wait_for_provider_copy_appliance_secrets(provider=provider)
+
+    template_name = copy_appliance_template_name(provider=provider)
+    assert_copy_appliance_template_absent(
+        ocp_admin_client=ocp_admin_client,
+        provider=provider,
+        template_name=template_name,
+    )
+
+    template_body = {
+        "apiVersion": "forklift.konveyor.io/v1beta1",
+        "kind": CopyApplianceTemplate.kind,
+        "metadata": {"name": template_name, "namespace": provider.namespace},
+        "spec": {
+            "baseDisk": {"containerImage": toehold_config["base_disk_container_image"]},
+            "datastore": {"id": placement["datastore"]},
+            "folder": {"id": placement["folder"]},
+            "network": {"id": placement["network"]},
+            "resourcePool": {"id": placement["resource_pool"]},
+            "provider": {"name": provider.name, "namespace": provider.namespace},
+            "templateName": template_name,
+        },
+    }
+
+    return create_and_store_resource(
+        fixture_store=fixture_store,
+        resource=CopyApplianceTemplate,
+        client=ocp_admin_client,
+        name=template_name,
+        namespace=provider.namespace,
+        kind_dict=template_body,
+        # The caller owns the fixed name; the pre-check above covers the common case and this
+        # covers the race with the provider controller creating it concurrently.
+        on_conflict="fail",
+    )
+
+
+def _wait_for_provider_copy_appliance_secrets(provider: Provider) -> None:
+    """Wait until the provider status names its copy appliance SSH secrets.
+
+    The provider controller generates the copy appliance SSH keypair secrets asynchronously
+    once the copyAppliance settings are set. The CAT controller fails terminally when it
+    reconciles before those secrets exist, so the wait must precede the CAT creation.
+
+    Args:
         provider (Provider): The source Provider OCP resource.
 
     Raises:
-        TimeoutExpiredError: If the template does not appear, build, or pass the provider
-            appliance check in time.
-        ValueError: If the template build or the provider appliance check fails.
+        TimeoutExpiredError: If the provider does not name its copy appliance SSH secrets in
+            time.
     """
-    copy_appliance_template = CopyApplianceTemplate(
-        client=ocp_admin_client,
-        name=copy_appliance_template_name(provider=provider),
-        namespace=provider.namespace,
-    )
-    for exists in TimeoutSampler(
-        wait_timeout=COPY_APPLIANCE_TEMPLATE_CREATE_TIMEOUT,
+    for public_secret in TimeoutSampler(
+        wait_timeout=PROVIDER_COPY_APPLIANCE_SECRETS_TIMEOUT,
         sleep=5,
-        func=lambda: copy_appliance_template.exists,
+        func=lambda: provider.instance.status.get("copyApplianceSSHPublicSecret"),
     ):
-        if exists:
+        if public_secret:
             break
-    wait_copy_appliance_template_ready(
-        copy_appliance_template=copy_appliance_template,
-        provider=provider,
-    )
 
 
 def wait_copy_appliance_template_ready(
@@ -545,6 +603,7 @@ def apply_toehold_setup(
     ocp_provider: Provider,
     vmware_provider: "VMWareProvider",
     toehold_config: dict[str, Any],
+    fixture_store: dict[str, Any],
     mtv_namespace: str,
     state: ToeholdClusterState,
 ) -> None:
@@ -554,8 +613,9 @@ def apply_toehold_setup(
         ocp_admin_client (DynamicClient): OpenShift admin client.
         ocp_provider (Provider): The session's source Provider OCP resource.
         vmware_provider (VMWareProvider): Source provider connected to the toehold vCenter,
-            used to resolve the placement managed object IDs the provider settings require.
+            used to resolve the placement managed object IDs the template spec requires.
         toehold_config (dict[str, Any]): Validated toehold configuration.
+        fixture_store (dict[str, Any]): Session fixture store for resource tracking.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
         state (ToeholdClusterState): Sink updated as each change is applied, so the caller can
             restore a partially applied setup.
@@ -563,22 +623,23 @@ def apply_toehold_setup(
     Raises:
         ValueError: If the appliance path is disabled, or a leftover template exists.
     """
-    # Leftover template first: the settings patch below can already trigger the controller
-    # to create the template (the feature gate is left enabled across runs), which would
-    # make the check race with its own creation.
+    # Leftover template first: the settings patch below can already make the provider
+    # controller reconcile the appliance (feature gate stays enabled across runs).
     assert_copy_appliance_template_absent(
         ocp_admin_client=ocp_admin_client,
         provider=ocp_provider,
         template_name=copy_appliance_template_name(provider=ocp_provider),
     )
 
+    placement = resolve_copy_appliance_placement(
+        vmware_provider=vmware_provider,
+        toehold_config=toehold_config,
+    )
+
     # Provider settings next: the assertion below reads them back from the cluster.
     state.settings_editor = patch_provider_copy_appliance_settings(
         provider=ocp_provider,
-        placement=resolve_copy_appliance_placement(
-            vmware_provider=vmware_provider,
-            toehold_config=toehold_config,
-        ),
+        placement=placement,
     )
     state.settings_editor.update(backup_resources=True)
     assert_copy_appliance_path_enabled(
@@ -595,11 +656,17 @@ def apply_toehold_setup(
         toehold_config=toehold_config,
     )
 
-    # The provider controller creates the template from the settings above and runs its
-    # appliance check against it — the provider's pull access to the nbd imagestream is
-    # covered by the MTV-7457 product fix.
-    wait_provider_copy_appliance_template(
-        ocp_admin_client=ocp_admin_client,
+    # The template completes the setup the way the UI's disk-transfer finish action does:
+    # the provider settings alone do not make the controller create it. The provider's
+    # pull access to the nbd imagestream is covered by the MTV-7457 product fix.
+    wait_copy_appliance_template_ready(
+        copy_appliance_template=create_provider_copy_appliance_template(
+            ocp_admin_client=ocp_admin_client,
+            toehold_config=toehold_config,
+            placement=placement,
+            fixture_store=fixture_store,
+            provider=ocp_provider,
+        ),
         provider=ocp_provider,
     )
 

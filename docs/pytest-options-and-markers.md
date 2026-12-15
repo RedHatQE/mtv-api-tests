@@ -169,8 +169,9 @@ session-scoped `toehold_appliance` fixture (feature flag, provider settings, con
 template config) is attached to every collected test at collection time — the same tests run
 unchanged, only the disk transfer path differs. The configured placement names and inventory
 paths are resolved to vCenter managed object IDs at setup time and patched onto the provider
-(the same flow the UI applies): the provider controller derives the CopyApplianceTemplate from
-them and runs its appliance check, so the suite never creates the template itself.
+(the same flow the UI applies); the suite then creates the CopyApplianceTemplate — the step
+the UI's disk-transfer finish action performs — and the provider controller builds it and
+runs its appliance check.
 
 The fixture also clears the session provider's `vddkInitImage` setting: the product prefers VDDK over the copy appliance
 when a VDDK image is configured, so leaving it set builds and validates the appliance and then transfers every disk over
