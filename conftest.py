@@ -1430,7 +1430,6 @@ def toehold_appliance(
     source_provider: BaseProvider,
     toehold_config: dict[str, Any],
     fixture_store: dict[str, Any],
-    target_namespace: str,
     mtv_namespace: str,
 ) -> Generator[None, None, None]:
     """Prepare the cluster for toehold migrations and restore everything on session end.
@@ -1448,7 +1447,6 @@ def toehold_appliance(
         source_provider (BaseProvider): Source provider instance.
         toehold_config (dict[str, Any]): Validated toehold configuration.
         fixture_store (dict[str, Any]): Session fixture store for resource tracking.
-        target_namespace (str): Namespace for the migration resources.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
 
     Yields:
@@ -1470,7 +1468,6 @@ def toehold_appliance(
             ocp_provider=ocp_provider,
             toehold_config=toehold_config,
             fixture_store=fixture_store,
-            target_namespace=target_namespace,
             mtv_namespace=mtv_namespace,
             state=state,
         )

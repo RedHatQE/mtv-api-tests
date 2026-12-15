@@ -11,7 +11,6 @@ from ocp_resources.deployment import Deployment
 from ocp_resources.forklift_controller import ForkliftController
 from ocp_resources.provider import Provider
 from ocp_resources.resource import ResourceEditor
-from ocp_resources.role_binding import RoleBinding
 from simple_logger.logger import get_logger
 from timeout_sampler import TimeoutSampler, TimeoutExpiredError
 
@@ -468,43 +467,6 @@ def wait_copy_appliance_template_ready(
     _wait_for_provider_copy_appliance_check(provider=provider)
 
 
-def create_copy_appliance_nbd_puller_rolebinding(
-    ocp_admin_client: DynamicClient,
-    fixture_store: dict[str, Any],
-    mtv_namespace: str,
-    target_namespace: str,
-) -> RoleBinding:
-    """Grant the automation namespace's default ServiceAccount pull access to the nbd image.
-
-    Temporary workaround for MTV-7457: the copy appliance setup pod runs as the default
-    ServiceAccount of the automation namespace and pulls the operator-built nbd-container
-    image from the internal registry imagestream in the MTV namespace. Without this
-    RoleBinding the pull is denied and the provider's appliance check fails with "setting
-    the appliance up failed". Remove this once the fix ships in an MTV build.
-
-    Args:
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-        fixture_store (dict[str, Any]): Session fixture store for resource tracking.
-        mtv_namespace (str): Namespace where the nbd imagestream lives (openshift-mtv).
-        target_namespace (str): Automation namespace whose default ServiceAccount pulls.
-
-    Returns:
-        RoleBinding: The created RoleBinding resource.
-    """
-    return create_and_store_resource(
-        fixture_store=fixture_store,
-        resource=RoleBinding,
-        client=ocp_admin_client,
-        name=f"copy-appliance-nbd-puller-{target_namespace}",
-        namespace=mtv_namespace,
-        role_ref_kind="ClusterRole",
-        role_ref_name="system:image-puller",
-        subjects_kind="ServiceAccount",
-        subjects_name="default",
-        subjects_namespace=target_namespace,
-    )
-
-
 def _wait_for_provider_copy_appliance_check(provider: Provider) -> None:
     """Wait until the provider's copy appliance check passes.
 
@@ -580,7 +542,6 @@ def apply_toehold_setup(
     ocp_provider: Provider,
     toehold_config: dict[str, Any],
     fixture_store: dict[str, Any],
-    target_namespace: str,
     mtv_namespace: str,
     state: ToeholdClusterState,
 ) -> None:
@@ -591,7 +552,6 @@ def apply_toehold_setup(
         ocp_provider (Provider): The session's source Provider OCP resource.
         toehold_config (dict[str, Any]): Validated toehold configuration.
         fixture_store (dict[str, Any]): Session fixture store for resource tracking.
-        target_namespace (str): Namespace for the migration resources.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
         state (ToeholdClusterState): Sink updated as each change is applied, so the caller can
             restore a partially applied setup.
@@ -624,13 +584,8 @@ def apply_toehold_setup(
         toehold_config=toehold_config,
     )
 
-    # Appliance resources: pull permission (MTV-7457 workaround), template, then wait for it.
-    create_copy_appliance_nbd_puller_rolebinding(
-        ocp_admin_client=ocp_admin_client,
-        fixture_store=fixture_store,
-        mtv_namespace=mtv_namespace,
-        target_namespace=target_namespace,
-    )
+    # Appliance resources: template first, then wait for it — the provider's pull access to
+    # the nbd imagestream is covered by the MTV-7457 product fix.
     wait_copy_appliance_template_ready(
         copy_appliance_template=create_provider_copy_appliance_template(
             ocp_admin_client=ocp_admin_client,
