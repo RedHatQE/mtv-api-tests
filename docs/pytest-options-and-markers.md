@@ -167,7 +167,9 @@ There is no toehold marker: the toehold transfer path is a command-line toggle (
 hardcoded per source provider in `utilities/toehold.py`; when the flag is passed with a provider that has an entry in the map, the
 session-scoped `toehold_appliance` fixture (feature flag, provider settings, CopyApplianceTemplate,
 controller template config) is attached to every collected test at collection time — the same tests run unchanged, only the disk
-transfer path differs.
+transfer path differs. The configured placement names and inventory paths are resolved to vCenter
+managed object IDs at setup time, as the CopyApplianceTemplate spec identifies its placement
+resources (datastore, folder, network, resource pool) by ID.
 
 The fixture also clears the session provider's `vddkInitImage` setting: the product prefers VDDK over the copy appliance
 when a VDDK image is configured, so leaving it set builds and validates the appliance and then transfers every disk over

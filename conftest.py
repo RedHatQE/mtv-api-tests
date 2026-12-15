@@ -1458,6 +1458,8 @@ def toehold_appliance(
     ocp_provider = source_provider.ocp_resource
     if ocp_provider is None:
         raise ValueError("Source provider has no OCP Provider resource")
+    if not isinstance(source_provider, VMWareProvider):
+        raise ValueError("The copy appliance transfer path is supported for vSphere providers only")
 
     # The try must start before the first cluster change: a failure while applying (validation,
     # resource creation, template build, appliance readiness) has to restore whatever was applied.
@@ -1466,6 +1468,7 @@ def toehold_appliance(
         apply_toehold_setup(
             ocp_admin_client=ocp_admin_client,
             ocp_provider=ocp_provider,
+            vmware_provider=source_provider,
             toehold_config=toehold_config,
             fixture_store=fixture_store,
             mtv_namespace=mtv_namespace,

@@ -11,6 +11,7 @@ from ocp_resources.deployment import Deployment
 from ocp_resources.forklift_controller import ForkliftController
 from ocp_resources.provider import Provider
 from ocp_resources.resource import ResourceEditor
+from pyVmomi import vim
 from simple_logger.logger import get_logger
 from timeout_sampler import TimeoutSampler, TimeoutExpiredError
 
@@ -20,6 +21,8 @@ from utilities.resources import create_and_store_resource
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
+
+    from libs.providers.vmware import VMWareProvider
 
 LOGGER = get_logger(__name__)
 
@@ -378,9 +381,48 @@ def assert_copy_appliance_template_absent(
             )
 
 
+def resolve_copy_appliance_placement(
+    vmware_provider: "VMWareProvider",
+    toehold_config: dict[str, Any],
+) -> dict[str, dict[str, str]]:
+    """Resolve configured vSphere names and paths to moref-ID objects for the template spec.
+
+    The CopyApplianceTemplate CRD identifies vSphere placement (datastore, folder, network,
+    resource pool) by managed object ID, so the configured names and inventory paths are
+    resolved through the live vCenter connection the session already uses for cloning.
+
+    Args:
+        vmware_provider (VMWareProvider): Source provider connected to the toehold vCenter.
+        toehold_config (dict[str, Any]): Validated toehold configuration.
+
+    Returns:
+        dict[str, dict[str, str]]: ``{spec field: {"id": <moref>, "name": <name>}}`` for the
+            datastore, folder, network, and resourcePool template spec fields.
+
+    Raises:
+        ValueError: If any configured name or path does not resolve in vCenter.
+    """
+    folder = vmware_provider.get_folder_by_path(path=toehold_config["folder"])
+    resource_pool = vmware_provider.get_resource_pool_by_path(path=toehold_config["resource_pool"])
+
+    return {
+        "datastore": {
+            "id": vmware_provider.get_obj([vim.Datastore], toehold_config["datastore"])._moId,
+            "name": toehold_config["datastore"],
+        },
+        "folder": {"id": folder._moId, "name": folder.name},
+        "network": {
+            "id": vmware_provider.get_obj([vim.Network], toehold_config["network"])._moId,
+            "name": toehold_config["network"],
+        },
+        "resourcePool": {"id": resource_pool._moId, "name": resource_pool.name},
+    }
+
+
 def create_provider_copy_appliance_template(
     ocp_admin_client: DynamicClient,
     toehold_config: dict[str, Any],
+    placement: dict[str, dict[str, str]],
     fixture_store: dict[str, Any],
     provider: Provider,
 ) -> CopyApplianceTemplate:
@@ -388,11 +430,16 @@ def create_provider_copy_appliance_template(
 
     The template is created by the API (this suite), not the operator, but its name is fixed:
     the provider controller's appliance check, the plan controller and the template sync all
-    look it up as <provider>-copy-appliance-template in the provider's namespace.
+    look it up as <provider>-copy-appliance-template in the provider's namespace. The body is
+    built explicitly (kind_dict) because the CopyApplianceTemplate schema identifies the
+    placement resources by managed object ID, while the generated ocp_resources class still
+    models the older string fields.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
         toehold_config (dict[str, Any]): Validated toehold configuration.
+        placement (dict[str, dict[str, str]]): Resolved moref-ID objects from
+            resolve_copy_appliance_placement, keyed by the template spec field names.
         fixture_store (dict[str, Any]): Session fixture store for resource tracking.
         provider (Provider): The source Provider OCP resource.
 
@@ -414,18 +461,28 @@ def create_provider_copy_appliance_template(
         template_name=template_name,
     )
 
+    template_body = {
+        "apiVersion": "forklift.konveyor.io/v1beta1",
+        "kind": CopyApplianceTemplate.kind,
+        "metadata": {"name": template_name, "namespace": provider.namespace},
+        "spec": {
+            "baseDisk": {"containerImage": toehold_config["base_disk_container_image"]},
+            "datastore": placement["datastore"],
+            "folder": placement["folder"],
+            "network": placement["network"],
+            "resourcePool": placement["resourcePool"],
+            "provider": {"name": provider.name, "namespace": provider.namespace},
+            "templateName": template_name,
+        },
+    }
+
     return create_and_store_resource(
         fixture_store=fixture_store,
         resource=CopyApplianceTemplate,
         client=ocp_admin_client,
         name=template_name,
         namespace=provider.namespace,
-        provider={"name": provider.name, "namespace": provider.namespace},
-        base_disk={"containerImage": toehold_config["base_disk_container_image"]},
-        datastore=toehold_config["datastore"],
-        folder=toehold_config["folder"],
-        network=toehold_config["network"],
-        template_name=template_name,
+        kind_dict=template_body,
         # The caller owns the fixed name; the pre-check above covers the common case and this
         # covers the race with the provider controller creating it concurrently.
         on_conflict="fail",
@@ -540,6 +597,7 @@ class ToeholdClusterState:
 def apply_toehold_setup(
     ocp_admin_client: DynamicClient,
     ocp_provider: Provider,
+    vmware_provider: "VMWareProvider",
     toehold_config: dict[str, Any],
     fixture_store: dict[str, Any],
     mtv_namespace: str,
@@ -550,6 +608,8 @@ def apply_toehold_setup(
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
         ocp_provider (Provider): The session's source Provider OCP resource.
+        vmware_provider (VMWareProvider): Source provider connected to the toehold vCenter,
+            used to resolve the placement moref IDs the template spec requires.
         toehold_config (dict[str, Any]): Validated toehold configuration.
         fixture_store (dict[str, Any]): Session fixture store for resource tracking.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
@@ -590,6 +650,10 @@ def apply_toehold_setup(
         copy_appliance_template=create_provider_copy_appliance_template(
             ocp_admin_client=ocp_admin_client,
             toehold_config=toehold_config,
+            placement=resolve_copy_appliance_placement(
+                vmware_provider=vmware_provider,
+                toehold_config=toehold_config,
+            ),
             fixture_store=fixture_store,
             provider=ocp_provider,
         ),
