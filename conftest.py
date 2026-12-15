@@ -1429,24 +1429,25 @@ def toehold_appliance(
     ocp_admin_client: DynamicClient,
     source_provider: BaseProvider,
     toehold_config: dict[str, Any],
-    fixture_store: dict[str, Any],
     mtv_namespace: str,
 ) -> Generator[None, None, None]:
     """Prepare the cluster for toehold migrations and restore everything on session end.
 
-    Patches the provider with the copy appliance placement settings, enables the copy
-    appliance feature on the ForkliftController (left enabled after the run — it is inert
-    without a provider CopyApplianceTemplate), applies the template config (all through
-    the ForkliftController CR — the operator owns the controller deployment), and creates
-    the provider's CopyApplianceTemplate. The template and provider patches are restored on
-    session teardown; the feature gate is not. The setup is cluster-wide: no other migration
-    tests should run against the same cluster while it is active.
+    Patches the provider with the copy appliance placement settings (managed object IDs,
+    the same flow the UI applies) and clears its VDDK image, enables the copy appliance
+    feature on the ForkliftController (left enabled after the run — it is inert without a
+    provider CopyApplianceTemplate), and applies the template config (all through the
+    ForkliftController CR — the operator owns the controller deployment). The provider
+    controller creates the CopyApplianceTemplate from the settings and runs its appliance
+    check; this fixture only waits for both. The provider settings and controller template
+    config are restored on session teardown; the feature gate is not. The setup is
+    cluster-wide: no other migration tests should run against the same cluster while it is
+    active.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
         source_provider (BaseProvider): Source provider instance.
         toehold_config (dict[str, Any]): Validated toehold configuration.
-        fixture_store (dict[str, Any]): Session fixture store for resource tracking.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
 
     Yields:
@@ -1470,7 +1471,6 @@ def toehold_appliance(
             ocp_provider=ocp_provider,
             vmware_provider=source_provider,
             toehold_config=toehold_config,
-            fixture_store=fixture_store,
             mtv_namespace=mtv_namespace,
             state=state,
         )

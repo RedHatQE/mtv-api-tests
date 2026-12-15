@@ -17,7 +17,6 @@ from timeout_sampler import TimeoutSampler, TimeoutExpiredError
 
 from utilities.copyoffload_constants import FORKLIFT_CONTROLLER_NAME
 from utilities.naming import K8S_NAME_MAX_LENGTH
-from utilities.resources import create_and_store_resource
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
@@ -42,9 +41,9 @@ FORKLIFT_CONTROLLER_ROLLOUT_TIMEOUT = 600
 COPY_APPLIANCE_TEMPLATE_TIMEOUT = 1800
 COPY_APPLIANCE_CHECK_TIMEOUT = 1800
 
-# The provider controller generates the copy appliance SSH secrets asynchronously after the
-# settings patch; the CAT controller fails terminally if it runs before they exist.
-PROVIDER_COPY_APPLIANCE_SECRETS_TIMEOUT = 300
+# The provider controller creates the CopyApplianceTemplate asynchronously after the settings
+# patch and the feature gate are in place (the operator may still be rolling the controller).
+COPY_APPLIANCE_TEMPLATE_CREATE_TIMEOUT = 600
 
 # Hardcoded toehold (copy appliance) configuration, keyed by source provider name. The
 # appliance placement (resource pool, datastore, folder, network) belongs to a specific
@@ -241,20 +240,21 @@ def patch_forklift_controller(
 
 def patch_provider_copy_appliance_settings(
     provider: Provider,
-    toehold_config: dict[str, Any],
+    placement: dict[str, str],
 ) -> ResourceEditor:
-    """Patch the provider's copy appliance placement settings, with backup for restore.
+    """Patch the provider's copy appliance settings, with backup for restore.
 
-    The provider controller's template sync fills the CopyApplianceTemplate spec from the
-    provider's copyAppliance settings and the controller's template config, so the settings
-    must be in place before the feature is enabled on the controller.
+    Mirrors the UI copy-appliance flow: the provider settings carry the placement managed
+    object IDs, and the provider controller derives the CopyApplianceTemplate from them.
 
     The provider's vddkInitImage is cleared in the same patch: the product gives VDDK
     priority over the copy appliance, so otherwise the appliance is validated but never used.
 
     Args:
         provider (Provider): The source Provider OCP resource.
-        toehold_config (dict[str, Any]): Validated toehold configuration.
+        placement (dict[str, str]): Placement managed object IDs from
+            resolve_copy_appliance_placement, keyed by the toehold config keys
+            (datastore, folder, network, resource_pool).
 
     Returns:
         ResourceEditor: Editor applied with backup_resources=True; call restore() on teardown.
@@ -269,10 +269,10 @@ def patch_provider_copy_appliance_settings(
                         # vddkInitImage silently transfers every disk over VDDK even when the
                         # appliance is built and validated.
                         "vddkInitImage": None,
-                        "copyApplianceDatastore": toehold_config["datastore"],
-                        "copyApplianceFolder": toehold_config["folder"],
-                        "copyApplianceNetwork": toehold_config["network"],
-                        "copyApplianceResourcePool": toehold_config["resource_pool"],
+                        "copyApplianceDatastore": placement["datastore"],
+                        "copyApplianceFolder": placement["folder"],
+                        "copyApplianceNetwork": placement["network"],
+                        "copyApplianceResourcePool": placement["resource_pool"],
                     }
                 }
             }
@@ -384,108 +384,68 @@ def assert_copy_appliance_template_absent(
 def resolve_copy_appliance_placement(
     vmware_provider: "VMWareProvider",
     toehold_config: dict[str, Any],
-) -> dict[str, dict[str, str]]:
-    """Resolve configured vSphere names and paths to moref-ID objects for the template spec.
+) -> dict[str, str]:
+    """Resolve configured vSphere names and inventory paths to managed object IDs.
 
-    The CopyApplianceTemplate CRD identifies vSphere placement (datastore, folder, network,
-    resource pool) by managed object ID, so the configured names and inventory paths are
-    resolved through the live vCenter connection the session already uses for cloning.
+    The provider's copy appliance settings (copyApplianceDatastore and friends) carry
+    managed object IDs, and the provider controller derives the CopyApplianceTemplate
+    spec from them — the same flow the UI applies for a copy-appliance provider. The
+    configured names and inventory paths are resolved through the live vCenter connection
+    the session already uses for cloning.
 
     Args:
         vmware_provider (VMWareProvider): Source provider connected to the toehold vCenter.
         toehold_config (dict[str, Any]): Validated toehold configuration.
 
     Returns:
-        dict[str, dict[str, str]]: ``{spec field: {"id": <moref>, "name": <name>}}`` for the
-            datastore, folder, network, and resourcePool template spec fields.
+        dict[str, str]: Managed object IDs keyed by the toehold config placement keys
+            (datastore, folder, network, resource_pool).
 
     Raises:
         ValueError: If any configured name or path does not resolve in vCenter.
     """
-    folder = vmware_provider.get_folder_by_path(path=toehold_config["folder"])
-    resource_pool = vmware_provider.get_resource_pool_by_path(path=toehold_config["resource_pool"])
-
     return {
-        "datastore": {
-            "id": vmware_provider.get_obj([vim.Datastore], toehold_config["datastore"])._moId,
-            "name": toehold_config["datastore"],
-        },
-        "folder": {"id": folder._moId, "name": folder.name},
-        "network": {
-            "id": vmware_provider.get_obj([vim.Network], toehold_config["network"])._moId,
-            "name": toehold_config["network"],
-        },
-        "resourcePool": {"id": resource_pool._moId, "name": resource_pool.name},
+        "datastore": vmware_provider.get_obj([vim.Datastore], toehold_config["datastore"])._moId,
+        "folder": vmware_provider.get_folder_by_path(path=toehold_config["folder"])._moId,
+        "network": vmware_provider.get_obj([vim.Network], toehold_config["network"])._moId,
+        "resource_pool": vmware_provider.get_resource_pool_by_path(path=toehold_config["resource_pool"])._moId,
     }
 
 
-def create_provider_copy_appliance_template(
+def wait_provider_copy_appliance_template(
     ocp_admin_client: DynamicClient,
-    toehold_config: dict[str, Any],
-    placement: dict[str, dict[str, str]],
-    fixture_store: dict[str, Any],
     provider: Provider,
-) -> CopyApplianceTemplate:
-    """Create the provider's CopyApplianceTemplate once its SSH secrets exist.
+) -> None:
+    """Wait until the provider controller has created and built the copy appliance template.
 
-    The template is created by the API (this suite), not the operator, but its name is fixed:
-    the provider controller's appliance check, the plan controller and the template sync all
-    look it up as <provider>-copy-appliance-template in the provider's namespace. The body is
-    built explicitly (kind_dict) because the CopyApplianceTemplate schema identifies the
-    placement resources by managed object ID, while the generated ocp_resources class still
-    models the older string fields.
+    The template is created and owned by the provider controller from the provider's copy
+    appliance settings (the same flow as the UI); the suite never creates it. Waits for the
+    fixed-name template to appear, then for its build and the provider appliance check.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
-        toehold_config (dict[str, Any]): Validated toehold configuration.
-        placement (dict[str, dict[str, str]]): Resolved moref-ID objects from
-            resolve_copy_appliance_placement, keyed by the template spec field names.
-        fixture_store (dict[str, Any]): Session fixture store for resource tracking.
         provider (Provider): The source Provider OCP resource.
 
-    Returns:
-        CopyApplianceTemplate: The created CopyApplianceTemplate resource.
-
     Raises:
-        TimeoutExpiredError: If the provider does not name its copy appliance SSH secrets in
-            time.
-        ValueError: If the template name exceeds the Kubernetes name limit or a template with
-            that name already exists in the provider namespace.
+        TimeoutExpiredError: If the template does not appear, build, or pass the provider
+            appliance check in time.
+        ValueError: If the template build or the provider appliance check fails.
     """
-    _wait_for_provider_copy_appliance_secrets(provider=provider)
-
-    template_name = copy_appliance_template_name(provider=provider)
-    assert_copy_appliance_template_absent(
-        ocp_admin_client=ocp_admin_client,
-        provider=provider,
-        template_name=template_name,
-    )
-
-    template_body = {
-        "apiVersion": "forklift.konveyor.io/v1beta1",
-        "kind": CopyApplianceTemplate.kind,
-        "metadata": {"name": template_name, "namespace": provider.namespace},
-        "spec": {
-            "baseDisk": {"containerImage": toehold_config["base_disk_container_image"]},
-            "datastore": placement["datastore"],
-            "folder": placement["folder"],
-            "network": placement["network"],
-            "resourcePool": placement["resourcePool"],
-            "provider": {"name": provider.name, "namespace": provider.namespace},
-            "templateName": template_name,
-        },
-    }
-
-    return create_and_store_resource(
-        fixture_store=fixture_store,
-        resource=CopyApplianceTemplate,
+    copy_appliance_template = CopyApplianceTemplate(
         client=ocp_admin_client,
-        name=template_name,
+        name=copy_appliance_template_name(provider=provider),
         namespace=provider.namespace,
-        kind_dict=template_body,
-        # The caller owns the fixed name; the pre-check above covers the common case and this
-        # covers the race with the provider controller creating it concurrently.
-        on_conflict="fail",
+    )
+    for exists in TimeoutSampler(
+        wait_timeout=COPY_APPLIANCE_TEMPLATE_CREATE_TIMEOUT,
+        sleep=5,
+        func=lambda: copy_appliance_template.exists,
+    ):
+        if exists:
+            break
+    wait_copy_appliance_template_ready(
+        copy_appliance_template=copy_appliance_template,
+        provider=provider,
     )
 
 
@@ -554,29 +514,6 @@ def _wait_for_provider_copy_appliance_check(provider: Provider) -> None:
             return
 
 
-def _wait_for_provider_copy_appliance_secrets(provider: Provider) -> None:
-    """Wait until the provider status names its copy appliance SSH secrets.
-
-    The provider controller generates the copy appliance SSH keypair secrets asynchronously
-    once the copyAppliance settings are set. The CAT controller fails terminally when it
-    reconciles before those secrets exist, so the wait must precede the CAT creation.
-
-    Args:
-        provider (Provider): The source Provider OCP resource.
-
-    Raises:
-        TimeoutExpiredError: If the provider does not name its copy appliance SSH secrets in
-            time.
-    """
-    for public_secret in TimeoutSampler(
-        wait_timeout=PROVIDER_COPY_APPLIANCE_SECRETS_TIMEOUT,
-        sleep=5,
-        func=lambda: provider.instance.status.get("copyApplianceSSHPublicSecret"),
-    ):
-        if public_secret:
-            break
-
-
 @dataclass
 class ToeholdClusterState:
     """Cluster-wide changes applied by the toehold setup, in restore order.
@@ -599,7 +536,6 @@ def apply_toehold_setup(
     ocp_provider: Provider,
     vmware_provider: "VMWareProvider",
     toehold_config: dict[str, Any],
-    fixture_store: dict[str, Any],
     mtv_namespace: str,
     state: ToeholdClusterState,
 ) -> None:
@@ -609,9 +545,8 @@ def apply_toehold_setup(
         ocp_admin_client (DynamicClient): OpenShift admin client.
         ocp_provider (Provider): The session's source Provider OCP resource.
         vmware_provider (VMWareProvider): Source provider connected to the toehold vCenter,
-            used to resolve the placement moref IDs the template spec requires.
+            used to resolve the placement managed object IDs the provider settings require.
         toehold_config (dict[str, Any]): Validated toehold configuration.
-        fixture_store (dict[str, Any]): Session fixture store for resource tracking.
         mtv_namespace (str): Namespace where the ForkliftController is installed.
         state (ToeholdClusterState): Sink updated as each change is applied, so the caller can
             restore a partially applied setup.
@@ -619,21 +554,28 @@ def apply_toehold_setup(
     Raises:
         ValueError: If the appliance path is disabled, or a leftover template exists.
     """
-    # Provider settings first: the assertion below reads them back from the cluster.
+    # Leftover template first: the settings patch below can already trigger the controller
+    # to create the template (the feature gate is left enabled across runs), which would
+    # make the check race with its own creation.
+    assert_copy_appliance_template_absent(
+        ocp_admin_client=ocp_admin_client,
+        provider=ocp_provider,
+        template_name=copy_appliance_template_name(provider=ocp_provider),
+    )
+
+    # Provider settings next: the assertion below reads them back from the cluster.
     state.settings_editor = patch_provider_copy_appliance_settings(
         provider=ocp_provider,
-        toehold_config=toehold_config,
+        placement=resolve_copy_appliance_placement(
+            vmware_provider=vmware_provider,
+            toehold_config=toehold_config,
+        ),
     )
     state.settings_editor.update(backup_resources=True)
     assert_copy_appliance_path_enabled(
         provider=ocp_provider,
         ocp_admin_client=ocp_admin_client,
         mtv_namespace=mtv_namespace,
-    )
-    assert_copy_appliance_template_absent(
-        ocp_admin_client=ocp_admin_client,
-        provider=ocp_provider,
-        template_name=copy_appliance_template_name(provider=ocp_provider),
     )
 
     # Cluster-wide override: the feature gate must be on before the controller reconciles
@@ -644,19 +586,11 @@ def apply_toehold_setup(
         toehold_config=toehold_config,
     )
 
-    # Appliance resources: template first, then wait for it — the provider's pull access to
-    # the nbd imagestream is covered by the MTV-7457 product fix.
-    wait_copy_appliance_template_ready(
-        copy_appliance_template=create_provider_copy_appliance_template(
-            ocp_admin_client=ocp_admin_client,
-            toehold_config=toehold_config,
-            placement=resolve_copy_appliance_placement(
-                vmware_provider=vmware_provider,
-                toehold_config=toehold_config,
-            ),
-            fixture_store=fixture_store,
-            provider=ocp_provider,
-        ),
+    # The provider controller creates the template from the settings above and runs its
+    # appliance check against it — the provider's pull access to the nbd imagestream is
+    # covered by the MTV-7457 product fix.
+    wait_provider_copy_appliance_template(
+        ocp_admin_client=ocp_admin_client,
         provider=ocp_provider,
     )
 
