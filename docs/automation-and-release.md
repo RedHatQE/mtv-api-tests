@@ -737,7 +737,8 @@ The rules that matter for automation:
 
 - edit the Markdown; the published site is rebuilt from the sources after merge
 - never run the generator in a pull request and never commit its output — `docs-guard.yml` rejects any generated path under `docs/`
-- `docs-guard.yml` also builds the site on every pull request, so a source change that does not build fails before merge instead of leaving production on the previous build
+- `docs-guard.yml` also validates `docs/*.md` and rendered HTML with `uvx pi-docsite@latest --check --docs-dir docs` and builds the site on every pull request, so a source change that fails validation or does not build fails before merge instead of leaving production on the previous build
+- local pre-commit runs the same `pi-docsite-check` hook on `docs/*.md` and `docs/*.json` changes (skipped on offline `pre-commit.ci`)
 - a new page needs a `docs/<slug>.md` with exactly one H1 and a matching `nav.json` entry; a slug with no `.md` behind it is a build error
 - `docs.yml` and `docs-guard.yml` run `uvx pi-docsite@latest`, so PR checks and published builds always use the latest release
 - search only works when `docs/` is served over HTTP, because `search-index.json` is fetched with `fetch()`

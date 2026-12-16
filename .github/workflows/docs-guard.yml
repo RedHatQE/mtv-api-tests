@@ -62,9 +62,10 @@ jobs:
           fi
           echo "No generated docs in the diff."
 
-  # The guard above only inspects paths; it cannot tell whether the sources still build. A nav.json
-  # slug with no .md behind it is a build error, and on main that error leaves the live site serving
-  # the previous build until someone notices. Building on every PR turns it into a red check here.
+  # The guard above only inspects paths; it cannot tell whether the sources pass lint or still build.
+  # A nav.json slug with no .md behind it or a pi-docsite lint error would break the build on main
+  # and leave the live site serving the previous build until someone notices. Checking and building
+  # on every PR turns those errors into a red check here.
   build-site:
     runs-on: ubuntu-latest
     permissions:
@@ -74,6 +75,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.3.3
+      - name: Validate docs with pi-docsite --check
+        # Intentionally unpinned (see #896): track @latest across all repos.
+        run: uvx pi-docsite@latest --check --docs-dir docs
       - name: Build the site from the sources
         run: >-
           uvx pi-docsite@latest --docs-dir docs

@@ -108,8 +108,8 @@ repos:
 The full hook set also includes `check-executables-have-shebangs`, `debug-statements`, `check-builtin-literals`, `detect-secrets`, and `gitleaks`.
 
 > **Warning:** `markdownlint-cli2`, `detect-secrets`, and `gitleaks` all carry `exclude: ^docs/`, so changes under `docs/` skip Markdown linting and secret
-> scanning. The generic file hooks still run on them — `trailing-whitespace`, `end-of-file-fixer`, `mixed-line-ending`, `check-merge-conflict` and
-> `check-added-large-files` — and can rewrite or block a docs change. If you edit a Markdown page, run the site generator, which reports structural problems.
+> scanning. The generic file hooks still run on them — `trailing-whitespace`, `end-of-file-fixer`, `mixed-line-ending`, `check-merge-conflict`, and
+> `check-added-large-files` — along with the local `pi-docsite-check` hook, which validates `docs/*.md` and rendered HTML in memory (skipped on offline `pre-commit.ci` and enforced in PR CI by `docs-guard.yml`).
 
 Use the full suite when you want the closest thing to a local CI gate:
 
@@ -243,12 +243,12 @@ MD033:
 | `docs/nav.json` | Sidebar layout, groups and page order |
 | `docs/*.html`, `docs/assets/`, `docs/search-index.json`, `docs/llms.txt`, `docs/llms-full.txt` | Generated in CI and gitignored, never committed or hand-edited |
 
-The `Docs` workflow builds and publishes the site after merge. `Docs Guard` rejects a PR that adds generated output, and builds the site on every PR so a source change that does not build fails before merge.
+The `Docs` workflow builds and publishes the site after merge. `Docs Guard` rejects a PR that adds generated output, validates the sources with `pi-docsite --check`, and builds the site on every PR so a source change that fails validation or does not build fails before merge.
 
 The generator enforces the invariants this site depends on: each page has exactly one H1, every page appears in `nav.json`, and a `nav.json` slug without a `.md` behind it is a
 build error.
 
-> **Tip:** Because `markdownlint-cli2` excludes `docs/`, the PR build is your structural check on documentation changes — you no longer run the generator yourself. To preview locally, run `uvx pi-docsite@latest --docs-dir docs --tagline "..."`; its output is gitignored.
+> **Tip:** Local pre-commit runs `pi-docsite-check` whenever `docs/*.md` or `docs/*.json` changes, and `docs-guard.yml` enforces the same check in PR CI. To preview locally, run `uvx pi-docsite@latest --docs-dir docs --tagline "..."`; its output is gitignored.
 
 > **Note:** Search on the site only works when `docs/` is served over HTTP. Browsers block `fetch()` of `search-index.json` over `file://`.
 
