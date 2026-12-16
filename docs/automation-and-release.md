@@ -740,7 +740,7 @@ The rules that matter for automation:
 - `docs-guard.yml` also validates `docs/*.md` and rendered HTML with `uvx pi-docsite@latest --check --docs-dir docs` and builds the site on every pull request, so a source change that fails validation or does not build fails before merge instead of leaving production on the previous build
 - local pre-commit runs the same `pi-docsite-check` hook on `docs/*.md` and `docs/*.json` changes (skipped on offline `pre-commit.ci`)
 - a new page needs a `docs/<slug>.md` with exactly one H1 and a matching `nav.json` entry; a slug with no `.md` behind it is a build error
-- `docs.yml` and `docs-guard.yml` run `uvx pi-docsite@latest`, so PR checks and published builds always use the latest release
+- `docs.yml`, `docs-guard.yml`, and the local `pi-docsite-check` hook intentionally run unpinned `uvx pi-docsite@latest` (see `#896`) so lint and rendering updates roll out across repos without per-repo pin bumps; the trade-off is that upstream `pi-docsite` rule changes take effect immediately on PR checks and local commits under `docs/`
 - search only works when `docs/` is served over HTTP, because `search-index.json` is fetched with `fetch()`
 
 To preview locally, run the command the workflow runs — its output is ignored by git, so it cannot dirty a working tree:

@@ -76,7 +76,10 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.3.3
       - name: Validate docs with pi-docsite --check
-        # Intentionally unpinned (see #896): track @latest across all repos.
+        # Intentionally unpinned (see #896): pi-docsite is maintained by the same owner and all
+        # repos track @latest to pick up lint and rendering updates without per-repo pin bumps.
+        # Trade-off: PR checks follow upstream @latest rather than pinning a fixed release, so an
+        # upstream rule change can fail PRs until docs are updated; no files are written or published.
         run: uvx pi-docsite@latest --check --docs-dir docs
       - name: Build the site from the sources
         run: >-

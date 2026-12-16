@@ -25,8 +25,8 @@ requires-python = ">=3.12, <3.14"
 dev = ["ipdb>=0.13.13", "ipython>=8.12.3", "python-jenkins>=1.8.2"]
 ```
 
-> **Note:** `pre-commit` and `tox` are configured in this repository, but they are not declared as project dependencies in `pyproject.toml`. If those commands are not already
-> available on your machine, install them with the Python CLI tool manager you normally use.
+> **Note:** `uv` (which provides `uvx`), `pre-commit`, and `tox` are required local tools and are not declared as project dependencies in `pyproject.toml`. Ensure `uv` is on
+> `PATH` before running `uv sync` or committing changes under `docs/` (the local `pi-docsite-check` hook invokes `uvx`).
 
 ## Sync Dependencies
 
