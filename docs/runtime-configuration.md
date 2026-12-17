@@ -65,9 +65,13 @@ precedence over `insecure_verify_skip` for OpenShift API SSL verification, and i
 > takes when a kubeconfig is available to the test process. `mtv-api-tests run` takes that path only when no OpenShift provider is selected from `.providers.json`: the CLI
 > checks for an existing `oc` token (`oc whoami -t`) only then, and with an OpenShift provider entry present — as in the example configuration — it instead uses that provider's
 > `host`, `username`, and `password`. When any of the three keys is provided but resolves to an absent, empty, or whitespace-only value, the run fails fast with a `ValueError`
-> naming each such value, for example
-> `ValueError("Missing cluster credentials: set 'cluster_username' in pytest config or CLUSTER_USERNAME")`. That happens as the `ocp_admin_client` fixture requests the
-> client, before any migration work, and the message says which variable to set.
+> naming each such value, for example:
+>
+> ```text
+> ValueError("Missing cluster credentials: set 'cluster_username' in pytest config or CLUSTER_USERNAME")
+> ```
+>
+> That happens as the `ocp_admin_client` fixture requests the client, before any migration work, and the message says which variable to set.
 
 The repository's OpenShift Job template in `README.md` uses `--tc=` overrides like this:
 
@@ -222,11 +226,12 @@ Those named plans are referenced directly by the tests through `class_plan_confi
 
 ## Custom Pytest Options
 
-The repository adds six user-facing pytest options on top of the standard pytest set:
+The repository adds seven user-facing pytest options on top of the standard pytest set:
 
 | Option | Group |
 | --- | --- |
 | `--providers-json <path>` | Providers |
+| `--explicit-vddk-image` | Providers |
 | `--skip-data-collector` | DataCollector |
 | `--data-collector-path <path>` | DataCollector |
 | `--skip-teardown` | Teardown |

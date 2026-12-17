@@ -23,6 +23,7 @@ def ca_crt_source_provider(
     ocp_admin_client: DynamicClient,
     tmp_path_factory: pytest.TempPathFactory,
     destination_ocp_secret: Secret,  # pragma: allowlist secret
+    vddk_init_image: str | None,
 ) -> Generator[BaseProvider, None, None]:
     """Source provider configured with ca.crt secret field instead of cacert.
 
@@ -37,6 +38,7 @@ def ca_crt_source_provider(
         ocp_admin_client (DynamicClient): OpenShift admin client.
         tmp_path_factory (pytest.TempPathFactory): Temp directory factory for cert files.
         destination_ocp_secret (Secret): Destination OCP cluster secret.
+        vddk_init_image (str | None): VDDK init image for the Provider CR.
 
     Yields:
         BaseProvider: Source provider instance using ca.crt in the secret.
@@ -51,6 +53,7 @@ def ca_crt_source_provider(
         ocp_admin_client=ocp_admin_client,
         destination_ocp_secret=destination_ocp_secret,
         insecure=get_value_from_py_config(value="source_provider_insecure_skip_verify"),
+        vddk_init_image=vddk_init_image,
         ca_cert_key="ca.crt",
     ) as _source_provider:
         yield _source_provider
@@ -90,6 +93,7 @@ def insecure_source_provider(
     ocp_admin_client: DynamicClient,
     tmp_path_factory: pytest.TempPathFactory,
     destination_ocp_secret: Secret,  # pragma: allowlist secret
+    vddk_init_image: str | None,
 ) -> Generator[BaseProvider, None, None]:
     """Source provider created with insecureSkipVerify=true (MTV-664).
 
@@ -101,6 +105,7 @@ def insecure_source_provider(
         ocp_admin_client (DynamicClient): OpenShift admin client.
         tmp_path_factory (pytest.TempPathFactory): Temp directory factory for cert files.
         destination_ocp_secret (Secret): Destination OCP cluster secret.
+        vddk_init_image (str | None): VDDK init image for the Provider CR.
 
     Yields:
         BaseProvider: Source provider instance with insecureSkipVerify=true.
@@ -115,6 +120,7 @@ def insecure_source_provider(
         ocp_admin_client=ocp_admin_client,
         destination_ocp_secret=destination_ocp_secret,
         insecure=True,
+        vddk_init_image=vddk_init_image,
     ) as _source_provider:
         yield _source_provider
 

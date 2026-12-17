@@ -32,12 +32,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
       - name: Build site from docs/*.md
-        # Pinned deliberately: with a floating generator an upstream release would rebuild and
-        # publish the live site from code nobody reviewed here, and the byte-for-byte
-        # reproducibility the docs rely on would not hold across days. Bump the pin in its own PR,
-        # where the regenerated output is visible in review.
+        # Intentionally unpinned (see #896): pi-docsite is maintained by the same owner and all
+        # repos track @latest to pick up lint and rendering updates without per-repo pin bumps.
+        # Trade-off: builds follow upstream @latest rather than reproducing older output; PRs are
+        # gated by docs-guard.yml on @latest and Pages upload is gated by the completeness check below.
         run: >-
-          uvx pi-docsite==4.18.0 --docs-dir docs
+          uvx pi-docsite@latest --docs-dir docs
           --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."
       # Gate BEFORE the artifact is published: a build that produced no homepage must never reach
       # Pages, because the merge that switches to build_type=workflow deletes the previously tracked

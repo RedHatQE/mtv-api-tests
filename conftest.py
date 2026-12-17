@@ -144,6 +144,7 @@ from utilities.utils import (
     load_source_providers,
     resolve_providers_json_path,
     restore_skip_clone_power_states,
+    vmware_provider,
 )
 from utilities.virtctl import add_to_path, download_virtctl_from_cluster
 from utilities.vmware_guest_operations import (
@@ -192,6 +193,11 @@ def pytest_addoption(parser):
         "--providers-json",
         help="Path to providers JSON configuration file. Falls back to PROVIDERS_JSON_PATH env var, then .providers.json",
         default=None,
+    )
+    providers_group.addoption(
+        "--explicit-vddk-image",
+        action="store_true",
+        help=("Supply the VDDK init image from the provider's vddk_init_image config instead of omitting the field"),
     )
 
     toehold_group = parser.getgroup(name="Toehold")
@@ -1375,15 +1381,49 @@ def ipv6_esxi_host_required(source_provider_data: dict[str, Any]) -> None:
 
 
 @pytest.fixture(scope="session")
+def vddk_init_image(
+    source_provider_data: dict[str, Any],
+    request: pytest.FixtureRequest,
+) -> str | None:
+    """VDDK init image resolved for the selected source provider.
+
+    Default: None — the Provider CR and DeepInspection Conversion CR omit
+    the image field. Explicit mode (--explicit-vddk-image): the image from the
+    selected provider's vddk_init_image.
+
+    Args:
+        source_provider_data (dict[str, Any]): Resolved source provider configuration.
+        request (pytest.FixtureRequest): Pytest request object to access CLI options.
+
+    Returns:
+        str | None: VDDK init image reference, or None to omit the image fields.
+
+    Raises:
+        ValueError: With --explicit-vddk-image when the selected vSphere provider has
+            no usable vddk_init_image (missing, blank, or not a string).
+    """
+    if not request.config.getoption("explicit_vddk_image") or not vmware_provider(provider_data=source_provider_data):
+        return None
+
+    vddk_image = source_provider_data.get("vddk_init_image")
+    if not isinstance(vddk_image, str) or not vddk_image.strip():
+        raise ValueError(
+            "--explicit-vddk-image requires a vddk_init_image on the selected vSphere provider entry in the providers JSON"
+        )
+    return vddk_image
+
+
+@pytest.fixture(scope="session")
 def source_provider(
-    fixture_store,
-    session_uuid,
-    source_provider_data,
-    target_namespace,
-    ocp_admin_client,
-    tmp_path_factory,
-    destination_ocp_secret,
-):
+    fixture_store: dict[str, Any],
+    session_uuid: str,
+    source_provider_data: dict[str, Any],
+    target_namespace: str,
+    ocp_admin_client: DynamicClient,
+    tmp_path_factory: pytest.TempPathFactory,
+    destination_ocp_secret: Secret,
+    vddk_init_image: str | None,
+) -> Generator[BaseProvider, None, None]:
     with create_source_provider(
         fixture_store=fixture_store,
         session_uuid=session_uuid,
@@ -1394,6 +1434,7 @@ def source_provider(
         ocp_admin_client=ocp_admin_client,
         destination_ocp_secret=destination_ocp_secret,
         insecure=get_value_from_py_config(value="source_provider_insecure_skip_verify"),
+        vddk_init_image=vddk_init_image,
     ) as _source_provider:
         yield _source_provider
 

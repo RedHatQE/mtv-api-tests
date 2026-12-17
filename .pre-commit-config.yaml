@@ -3,6 +3,8 @@ ci:
     autofix_prs: false
     autoupdate_commit_msg: "chore: pre-commit autoupdate"
     autoupdate_schedule: weekly
+    skip:
+        - pi-docsite-check
 
 default_language_version:
   python: python3.13
@@ -41,7 +43,7 @@ repos:
         exclude: ^docs/
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       - id: ruff
       - id: ruff-format
@@ -128,3 +130,11 @@ repos:
         entry: scripts/hooks/check_agents_md_budget.py
         language: python
         files: ^AGENTS\.md$
+      # Intentionally unpinned (see #896): tracks @latest for lint updates; requires `uv` (`uvx`) on
+      # PATH (project prerequisite per AGENTS.md). Trade-off: local checks follow upstream @latest.
+      - id: pi-docsite-check
+        name: pi-docsite --check (validate docs/*.md and rendered HTML)
+        language: system
+        entry: uvx pi-docsite@latest --check --docs-dir docs
+        pass_filenames: false
+        files: ^docs/.*\.(md|json)$

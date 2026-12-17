@@ -188,8 +188,9 @@ def _run_local(
         test_filter: Optional pytest -k filter.
         ocp_provider: OpenShift provider config dict, or None.
         extra_pytest_args: Additional pytest arguments decided by the caller (e.g. a
-            feature-mode flag such as --toehold). Keeping them generic means a new run option
-            does not need a new parameter threaded through this shared launcher.
+            feature-mode flag such as --toehold or --explicit-vddk-image). Keeping them generic
+            means a new run option does not need a new parameter threaded through this shared
+            launcher.
 
     Raises:
         typer.Exit: With the pytest process return code.
@@ -284,6 +285,7 @@ def run_command(
     test_filter: str,
     job_yaml: str,
     toehold: bool,
+    explicit_vddk_image: bool = False,
 ) -> None:
     """Run tests locally or as an OpenShift Job.
 
@@ -297,10 +299,18 @@ def run_command(
         job_yaml: Path to Job YAML file.
         toehold: Whether to run migrations through the copy appliance transfer path
             (supported vSphere versions only; local mode only).
+        explicit_vddk_image: Pass --explicit-vddk-image to pytest (local mode only; rejected with job mode).
 
     Raises:
         typer.Exit: On test completion, missing configuration, or error.
     """
+    if mode == "job" and explicit_vddk_image:
+        console.print(
+            "[red]Error: --explicit-vddk-image cannot be applied to an existing manifest in job mode. "
+            "Regenerate it with 'mtv-api-tests generate --explicit-vddk-image'.[/red]"
+        )
+        raise typer.Exit(code=1)
+
     load_dotenv()
 
     if mode == "job":
@@ -365,11 +375,17 @@ def run_command(
         else:
             storage_class = Prompt.ask("  Enter storage class name")
 
+    extra_pytest_args: list[str] = []
+    if explicit_vddk_image:
+        extra_pytest_args.append("--explicit-vddk-image")
+    if toehold:
+        extra_pytest_args.append("--toehold")
+
     _run_local(
         resolved_source,
         storage_class,
         resolved_category,
         test_filter,
         ocp_provider,
-        extra_pytest_args=["--toehold"] if toehold else None,
+        extra_pytest_args=extra_pytest_args or None,
     )

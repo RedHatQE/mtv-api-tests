@@ -13,7 +13,7 @@ generated files are not tracked, so a pull request has nothing to rebuild and no
 To preview the site locally (the output is gitignored, so it cannot dirty the tree):
 
 ```bash
-uvx pi-docsite==4.18.0 --docs-dir docs \
+uvx pi-docsite@latest --docs-dir docs \
   --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."
 ```
 
@@ -195,6 +195,10 @@ Create a providers JSON file with your provider's details:
 - Replace `8.0.1` with your actual vSphere version - both the key and `version` field must match
 - All fields shown above are required
 - Replace placeholder values with your actual credentials and endpoints
+
+**VDDK image:** by default the suite omits the VDDK image fields. To supply the image explicitly, add `vddk_init_image` to the
+vSphere provider entry and run pytest with `--explicit-vddk-image`. With the CLI, pass `--explicit-vddk-image` to
+`mtv-api-tests generate` (appended to the Job's pytest command) or to `mtv-api-tests run --mode local`.
 
 **For other providers** (RHV, OpenStack, OVA, Hyper-V, or copy-offload configuration):
 
@@ -719,6 +723,13 @@ and repeatable lab scripts:
 # Generate configuration with a specific category and custom image
 uv run mtv-api-tests generate --category copyoffload --image quay.io/myorg/mtv-api-tests:v2.8.3
 
+# Generate a manifest whose pytest command includes --explicit-vddk-image
+# (the vSphere entry in .providers.json must already contain vddk_init_image,
+# e.g. "registry.example.com/vddk-init-image:8.0.1"; generate carries the key
+# forward when overwriting the entry and exits with an error if it has no
+# vddk_init_image)
+uv run mtv-api-tests generate --explicit-vddk-image
+
 # Run locally with all options pre-set (no prompts)
 uv run mtv-api-tests run --mode local \
   --category tier0 \
@@ -729,6 +740,8 @@ uv run mtv-api-tests run --mode local \
 # Run as OpenShift Job with a custom manifest path
 uv run mtv-api-tests run --mode job --job-yaml /path/to/mtv-api-tests-manifests.yaml
 ```
+
+`run --mode job` applies an existing manifest, so it rejects `--explicit-vddk-image` with an error; pass the flag to `generate` instead.
 
 Use `uv run mtv-api-tests generate --help` or `uv run mtv-api-tests run --help` to see all available flags.
 

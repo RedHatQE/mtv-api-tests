@@ -62,9 +62,10 @@ jobs:
           fi
           echo "No generated docs in the diff."
 
-  # The guard above only inspects paths; it cannot tell whether the sources still build. A nav.json
-  # slug with no .md behind it is a build error, and on main that error leaves the live site serving
-  # the previous build until someone notices. Building on every PR turns it into a red check here.
+  # The guard above only inspects paths; it cannot tell whether the sources pass lint or still build.
+  # A nav.json slug with no .md behind it or a pi-docsite lint error would break the build on main
+  # and leave the live site serving the previous build until someone notices. Checking and building
+  # on every PR turns those errors into a red check here.
   build-site:
     runs-on: ubuntu-latest
     permissions:
@@ -74,7 +75,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.3.3
+      - name: Validate docs with pi-docsite --check
+        # Intentionally unpinned (see #896): pi-docsite is maintained by the same owner and all
+        # repos track @latest to pick up lint and rendering updates without per-repo pin bumps.
+        # Trade-off: PR checks follow upstream @latest rather than pinning a fixed release, so an
+        # upstream rule change can fail PRs until docs are updated; no files are written or published.
+        run: uvx pi-docsite@latest --check --docs-dir docs
       - name: Build the site from the sources
         run: >-
-          uvx pi-docsite==4.18.0 --docs-dir docs
+          uvx pi-docsite@latest --docs-dir docs
           --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."

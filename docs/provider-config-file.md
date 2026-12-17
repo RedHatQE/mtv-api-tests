@@ -61,7 +61,7 @@ Fail-fast behavior:
 | `username` | Yes | vSphere login. |
 | `password` | Yes | vSphere password. |
 | `endpoint_type` | No | `vcenter` or `esxi`. Defaults to vCenter behavior when omitted. |
-| `vddk_init_image` | No | VDDK init container image reference passed to the MTV `Provider`. |
+| `vddk_init_image` | No | VDDK init container image reference. Required for vSphere when running with `--explicit-vddk-image`. |
 | `clone_provider` | No | Name of a vCenter entry used for ESXi cloning. |
 | `luks_passphrase` | No | Provider-level LUKS passphrase, used when a VM has no per-VM override. |
 | `copyoffload` | No | Nested copy-offload block. See [vSphere copy-offload](#vsphere-copy-offload). |
@@ -221,7 +221,7 @@ What matters for vSphere:
 
 - `fqdn` is used for the direct vSphere connection.
 - In secure mode the API URL is normalized for TLS before the certificate is downloaded.
-- `vddk_init_image` is passed to the MTV `Provider` resource when present.
+- `vddk_init_image` is passed to the MTV `Provider` resource only with `--explicit-vddk-image`.
 - `endpoint_type` maps to `sdkEndpoint` in the MTV `Provider` resource settings. Use `"esxi"` for direct ESXi host connections.
 - `luks_passphrase` here is the provider-level fallback. A per-VM `luks_passphrase` in the test plan config takes precedence.
 

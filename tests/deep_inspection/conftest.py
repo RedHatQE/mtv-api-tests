@@ -101,29 +101,10 @@ def di_vm_name(class_plan_config: dict[str, Any]) -> str:
 
 
 @pytest.fixture(scope="class")
-def di_vddk_image(source_provider_data: dict[str, Any]) -> str:
-    """VDDK init container image from provider config.
-
-    Args:
-        source_provider_data (dict[str, Any]): Provider config from providers.json.
-
-    Returns:
-        str: The VDDK init container image.
-
-    Raises:
-        ValueError: If vddk_init_image is missing from provider data.
-    """
-    vddk_image = source_provider_data.get("vddk_init_image")
-    if not vddk_image:
-        raise ValueError("vddk_init_image missing from source_provider_data — required for DeepInspection")
-    return vddk_image
-
-
-@pytest.fixture(scope="class")
 def di_conversion_resource(
     di_resolved_vm: dict[str, Any],
     di_connection_secret: Secret,
-    di_vddk_image: str,
+    vddk_init_image: str | None,
     fixture_store: dict[str, Any],
     ocp_admin_client: "DynamicClient",
     target_namespace: str,
@@ -136,7 +117,7 @@ def di_conversion_resource(
     Args:
         di_resolved_vm (dict[str, Any]): VM config dict with 'name' and 'id'.
         di_connection_secret (Secret): Connection secret for vSphere access.
-        di_vddk_image (str): VDDK init container image.
+        vddk_init_image (str | None): VDDK init image for the Conversion CR.
         fixture_store (dict[str, Any]): Resource tracking dictionary.
         ocp_admin_client (DynamicClient): OpenShift admin client.
         target_namespace (str): Namespace for the Conversion CR.
@@ -150,40 +131,6 @@ def di_conversion_resource(
         connection_secret=di_connection_secret,
         vm_id=di_resolved_vm["id"],
         vm_name=di_resolved_vm["name"],
-        vddk_image=di_vddk_image,
-        target_namespace=target_namespace,
-    )
-
-
-@pytest.fixture(scope="class")
-def di_invalid_conversion_resource(
-    di_resolved_vm: dict[str, Any],
-    di_connection_secret: Secret,
-    fixture_store: dict[str, Any],
-    ocp_admin_client: "DynamicClient",
-    target_namespace: str,
-) -> Conversion:
-    """Conversion CR with missing vddkImage to trigger validation error.
-
-    Creates a DeepInspection Conversion CR without the required vddkImage
-    field. The controller's validateVDDKImage() sets a Critical condition
-    and blocks pipeline execution.
-
-    Args:
-        di_resolved_vm (dict[str, Any]): Resolved VM dict with 'name' and 'id'.
-        di_connection_secret (Secret): Connection secret for vSphere access.
-        fixture_store (dict[str, Any]): Resource tracking dictionary.
-        ocp_admin_client (DynamicClient): OpenShift admin client.
-        target_namespace (str): Namespace for the Conversion CR.
-
-    Returns:
-        Conversion: The created Conversion CR (will have Critical conditions).
-    """
-    return create_conversion_resource(
-        client=ocp_admin_client,
-        fixture_store=fixture_store,
-        connection_secret=di_connection_secret,
-        vm_id=di_resolved_vm["id"],
-        vm_name=di_resolved_vm["name"],
+        vddk_image=vddk_init_image,
         target_namespace=target_namespace,
     )

@@ -198,6 +198,47 @@ tests_params: dict = {
             }
         },
     },
+    "test_udn_cold_migration": {
+        "virtual_machines": [
+            {"name": "mtv-tests-rhel8", "source_vm_power": "on", "guest_agent": True},
+        ],
+        "warm_migration": False,
+        # Explicit (empty/None) values so the tests read them with direct key access
+        # (controlled-config rule) instead of unguarded .get().
+        "network_map_overrides": [],
+        "udn_subnet": None,  # Derived automatically from the namespace name (see utilities/udn.py)
+        "vm_target_namespace": f"mtv-udn-cold-{uuid.uuid4().hex[:6]}",
+        "multus_namespace": default_multus_namespace,  # Cross-namespace NAD access, needed since the VM lands in vm_target_namespace
+    },
+    "test_udn_static_ip_migration": {
+        "virtual_machines": [
+            {"name": "mtv-feature-rhel9-multi-nics", "source_vm_power": "on", "guest_agent": True},
+        ],
+        "warm_migration": False,
+        "preserve_static_ips": True,
+        # Matches the other preserve_static_ips plans below (default 120s is too tight for this
+        # VM's VMware Tools to repopulate guest info after a fresh clone's power-on).
+        "guest_agent_timeout": 600,
+        # The pod-mapped NIC must carry exactly one static IP — OVN-K's primary-UDN IPAM
+        # rejects two IPv4s on one interface — so the single-static NIC VMMCDB112 is mapped
+        # to pod and the static-multiple/DHCP NICs to Multus. No network_ip_mode on the pod
+        # entry: PreserveStaticIPs alone drives UDN injection; network_ip_mode on a pod
+        # destination leaves the NetworkMap stuck before Ready.
+        # Order matters: resolve_network_map_overrides() assigns same-category NICs in
+        # discovery (adapter) order, so the first "static" entry claims VM Network (adapter 2)
+        # for multus, leaving the second to claim VMMCDB112 (adapter 4) for pod.
+        "network_map_overrides": [
+            {"source_ip_config": "static", "destination": {"type": "multus"}},
+            {"source_ip_config": "dhcp", "destination": {"type": "multus"}},
+            {"source_ip_config": "static-multiple", "destination": {"type": "multus"}},
+            {"source_ip_config": "static", "destination": {"type": "pod"}},
+        ],
+        # Matches VMMCDB112's real static IP (192.168.100.101) so Forklift's UdnStaticIPs
+        # validator (and OVN-K itself) accept it on the primary UDN.
+        "udn_subnet": "192.168.100.0/24",
+        "vm_target_namespace": f"mtv-udn-static-ip-{uuid.uuid4().hex[:6]}",
+        "multus_namespace": default_multus_namespace,  # Cross-namespace NAD access, needed since the VM lands in vm_target_namespace
+    },
     "test_copyoffload_thin_migration": {
         "virtual_machines": [
             {

@@ -12,6 +12,7 @@
     "guest_vm_win_user": "WINDOWS VMS USERNAME",
     "guest_vm_win_password": "WINDOWS VMS PASSWORD",  # pragma: allowlist secret
     "luks_passphrase": "LUKS DISK ENCRYPTION PASSPHRASE",  # pragma: allowlist secret
+    # Only used when running with --explicit-vddk-image
     "vddk_init_image": "<PATH TO VDDK INIT IMAGE>",
     "endpoint_type": "vcenter",
   },
@@ -125,7 +126,9 @@
       # RDM testing (optional, for RDM disk tests):
       # Note: datastore_id must be a VMFS datastore for RDM disk support
       "rdm_lun_uuid": "naa.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    }
+    },
+    # Needed by --explicit-vddk-image runs selecting this provider
+    "vddk_init_image": "<PATH TO VDDK INIT IMAGE>"
   },
 
   "vsphere-esxi": {
@@ -136,6 +139,7 @@
     "username": "USERNAME",
     "password": "PASSWORD",  # pragma: allowlist secret
     "endpoint_type": "esxi",
+    # Only used when running with --explicit-vddk-image
     "vddk_init_image": "<PATH TO VDDK INIT IMAGE>",
     "clone_provider": "vsphere"  # Name of vCenter provider to use for VM cloning operations
   },

@@ -144,7 +144,7 @@ A trimmed example from `.providers.json.example`:
 Provider-specific expectations:
 
 - `vsphere` needs `fqdn`, `api_url`, username/password, and usually guest credentials for post-migration validation.
-- If your MTV deployment expects VDDK, include `vddk_init_image`. LUKS tests also read `luks_passphrase`.
+- `vddk_init_image` is only read for `--explicit-vddk-image` runs. LUKS tests also read `luks_passphrase`.
 - `ovirt` / RHV needs an API URL and username/password.
 - `openstack` needs extra auth fields: `project_name`, `user_domain_name`, `region_name`, `user_domain_id`, and `project_domain_id`.
 - `openshift` uses the local cluster as the source provider.

@@ -737,15 +737,16 @@ The rules that matter for automation:
 
 - edit the Markdown; the published site is rebuilt from the sources after merge
 - never run the generator in a pull request and never commit its output — `docs-guard.yml` rejects any generated path under `docs/`
-- `docs-guard.yml` also builds the site on every pull request, so a source change that does not build fails before merge instead of leaving production on the previous build
+- `docs-guard.yml` also validates `docs/*.md` and rendered HTML with `uvx pi-docsite@latest --check --docs-dir docs` and builds the site on every pull request, so a source change that fails validation or does not build fails before merge instead of leaving production on the previous build
+- local pre-commit runs the same `pi-docsite-check` hook on `docs/*.md` and `docs/*.json` changes (skipped on offline `pre-commit.ci`)
 - a new page needs a `docs/<slug>.md` with exactly one H1 and a matching `nav.json` entry; a slug with no `.md` behind it is a build error
-- `docs.yml` pins the `pi-docsite` version, so the published output changes only when a source or that pin changes
+- `docs.yml`, `docs-guard.yml`, and the local `pi-docsite-check` hook intentionally run unpinned `uvx pi-docsite@latest` (see `#896`) so lint and rendering updates roll out across repos without per-repo pin bumps; the trade-off is that upstream `pi-docsite` rule changes take effect immediately on PR checks and local commits under `docs/`
 - search only works when `docs/` is served over HTTP, because `search-index.json` is fetched with `fetch()`
 
 To preview locally, run the command the workflow runs — its output is ignored by git, so it cannot dirty a working tree:
 
 ```bash
-uvx pi-docsite==4.18.0 --docs-dir docs \
+uvx pi-docsite@latest --docs-dir docs \
   --tagline "Pytest-based integration suite for validating Migration Toolkit for Virtualization migrations into OpenShift Virtualization."
 ```
 
@@ -853,9 +854,11 @@ That means an external pipeline can use the repository in layers:
 `tox.toml` also carries an `unused-code` environment that runs `pyutils-unusedcode --exclude-function-prefixes pytest_`, which is useful as a
 periodic dead-code sweep even though nothing in the repo depends on it.
 
-The repo adds pytest switches in `conftest.py` too: `--analyze-with-ai`, `--providers-json`, `--skip-data-collector`, `--data-collector-path`,
-`--skip-teardown`, and `--openshift-python-wrapper-log-debug`. Those are useful knobs for external jobs, but they are not pipeline definitions
-by themselves.
+The repo adds pytest switches in `conftest.py` too: `--analyze-with-ai`, `--providers-json`, `--explicit-vddk-image`, `--skip-data-collector`,
+`--data-collector-path`, `--skip-teardown`, and `--openshift-python-wrapper-log-debug`. Those are useful knobs for external jobs, but they are not
+pipeline definitions by themselves. Pass `--explicit-vddk-image` (directly or via `PYTEST_ADDOPTS`) for any job that must supply the VDDK
+image from the provider config — including upgrade jobs that create their Provider and Plan before upgrading. The flag has no
+effect for non-vSphere providers.
 
 ## The `mtv-api-tests` CLI
 
@@ -871,6 +874,9 @@ Both accept `--category` (a pytest marker), and `run` accepts `--source-provider
 pytest as `--toehold`, supported vSphere providers only, `--mode local` only — `--mode job` exits with an error (exit code 1)
 because the Job manifest's pytest command is fixed at `generate` time). `generate` additionally accepts `--image` for
 the Job container image.
+Both also accept `--explicit-vddk-image`: `generate` appends it to the Job's pytest command and to the local command it prints, and `run --mode local`
+passes it to pytest. `generate --explicit-vddk-image` exits with an error if the selected vSphere entry has no non-empty `vddk_init_image`.
+`run --mode job` applies an already-generated manifest and rejects the flag with an error, so give it to `generate`.
 
 Useful entry points for automation and debugging:
 
