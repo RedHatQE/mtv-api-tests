@@ -1001,6 +1001,80 @@ class VMWareProvider(BaseProvider):
         finally:
             container.Destroy()
 
+    def get_folder_by_path(self, path: str) -> Any:
+        """Traverse an inventory path to a VM folder object.
+
+        Args:
+            path (str): Inventory path like ``/Datacenter/vm`` or ``/Datacenter/vm/subfolder``;
+                ``vm`` names the datacenter's VM folder itself.
+
+        Returns:
+            Any: The pyVmomi Folder object at the path.
+
+        Raises:
+            ValueError: If a path segment does not resolve.
+        """
+        parts = [part for part in path.strip("/").split("/") if part]
+        if len(parts) < 2:
+            raise ValueError(f"Folder path '{path}' must include a datacenter (e.g. '/Datacenter/vm').")
+
+        folder = self.get_obj([vim.Datacenter], parts[0]).vmFolder
+        for name in parts[1:]:
+            if folder.name != name:
+                child = next(
+                    (entity for entity in folder.childEntity if isinstance(entity, vim.Folder) and entity.name == name),
+                    None,
+                )
+                if child is None:
+                    raise ValueError(f"Folder '{name}' not found under '{folder.name}' (path '{path}').")
+                folder = child
+        return folder
+
+    def get_resource_pool_by_path(self, path: str) -> Any:
+        """Traverse an inventory path to a resource pool.
+
+        Args:
+            path (str): Inventory path like ``/Datacenter/host/<cluster>/Resources`` or
+                ``/Datacenter/host/<host>/<pool>``. A path ending at a cluster or host
+                resolves to its root resource pool.
+
+        Returns:
+            Any: The pyVmomi ResourcePool object at the path.
+
+        Raises:
+            ValueError: If a path segment does not resolve to a resource pool.
+        """
+        parts = [part for part in path.strip("/").split("/") if part]
+        if len(parts) < 3:
+            raise ValueError(
+                f"Resource pool path '{path}' must include a host or cluster "
+                "(e.g. '/Datacenter/host/cluster/Resources')."
+            )
+
+        entity: Any = self.get_obj([vim.Datacenter], parts[0]).hostFolder
+        for name in parts[1:]:
+            if getattr(entity, "name", None) == name:
+                continue
+            pool = getattr(entity, "resourcePool", None)
+            if pool is not None and pool.name == name:
+                entity = pool
+                continue
+            child = next(
+                (entity_child for entity_child in getattr(entity, "childEntity", []) if entity_child.name == name),
+                None,
+            )
+            if child is None:
+                raise ValueError(
+                    f"'{name}' not found under '{getattr(entity, 'name', path)}' (resource pool path '{path}')."
+                )
+            entity = child
+
+        if isinstance(entity, vim.ResourcePool):
+            return entity
+        if root_pool := getattr(entity, "resourcePool", None):
+            return root_pool
+        raise ValueError(f"Resource pool path '{path}' does not resolve to a resource pool.")
+
     def add_rdm_disk_to_vm(
         self,
         vm: vim.VirtualMachine,
