@@ -75,6 +75,9 @@ def create_and_store_resource(
     except ConflictError as conflict_error:
         if on_conflict == "fail":
             # The caller owns this name: adopting foreign state would mean deleting it later.
+            # The pre-deploy teardown entry must go too, or session cleanup would delete the
+            # existing (foreign) resource this run never created.
+            unregister_teardown_resource(fixture_store=fixture_store, resource=_resource)
             raise ValueError(
                 f"{_resource.kind} {_resource_name} already exists; refusing to adopt a resource "
                 "this run did not create."
@@ -96,9 +99,6 @@ def store_resource_for_teardown(
         fixture_store (dict[str, Any]): Fixture store that tracks teardown.
         resource (Resource): The resource to track.
         test_name (str | None): Optional test name recorded with the entry.
-
-    Returns:
-        Resource: The same resource, so callers can return it directly.
     """
     LOGGER.info(f"Storing {resource.kind} {resource.name} in fixture store")
     resource_dict = {"name": resource.name, "namespace": resource.namespace, "module": resource.__module__}
@@ -122,9 +122,6 @@ def unregister_teardown_resource(
     Args:
         fixture_store (dict[str, Any]): Fixture store for resource tracking.
         resource (Resource): OpenShift resource to unregister.
-
-    Returns:
-        None
     """
     kind, name, namespace = resource.kind, resource.name, resource.namespace
     teardown = fixture_store.get("teardown")

@@ -532,7 +532,7 @@ class ToeholdClusterState:
 
     Each field is filled in as the matching change is applied, so a setup that fails part-way
     still restores everything that was already applied instead of leaving the cluster on the
-    appliance template config.
+    patched appliance configuration.
 
     Attributes:
         settings_editor (ResourceEditor | None): Provider settings editor, once applied.

@@ -469,8 +469,10 @@ Requirements:
   other provider exits with a usage error instead of silently running the regular path.
 - The `mtv-api-tests run` CLI forwards the flag too: `uv run mtv-api-tests run --mode local
   --toehold --source-provider vsphere-7.0.3`.
-- The ForkliftController template-config patch is cluster-wide: do not run other migration
-  tests against the same cluster while a toehold run is active.
+- The toehold setup changes cluster-wide state (the provider's copy appliance settings
+  and its CopyApplianceTemplate, plus the ForkliftController feature gate that is left
+  enabled after the run): do not run other migration tests against the same cluster while a
+  toehold run is active.
 
 **Examples** - Change `-m tier0` to run different tests:
 

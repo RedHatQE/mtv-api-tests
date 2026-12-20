@@ -1476,17 +1476,14 @@ def toehold_appliance(
     """Prepare the cluster for toehold migrations and restore everything on session end.
 
     Patches the provider with the copy appliance placement settings (managed object IDs,
-    the same flow the UI applies) and clears its VDDK image, enables the copy appliance
+    the same flow the UI applies) and clears its VDDK image, and enables the copy appliance
     feature on the ForkliftController (left enabled after the run — it is inert without a
-    provider CopyApplianceTemplate), and applies the template config (all through the
-    ForkliftController CR — the operator owns the controller deployment). The suite then creates
-    the provider's CopyApplianceTemplate (the step the UI's disk-transfer finish action
-    performs) and waits for the provider controller to build it and run its appliance
-    check. The provider settings are restored on session teardown; the feature gate is
-    not, and no controller template config is patched (the base disk stays at the
-    product default). The setup is
-    cluster-wide: no other migration tests should run against the same cluster while it is
-    active.
+    provider CopyApplianceTemplate). The suite then creates the provider's
+    CopyApplianceTemplate (the step the UI's disk-transfer finish action performs) and waits
+    for the provider controller to build it and run its appliance check. The provider settings
+    are restored on session teardown; the feature gate is not, and no other controller config
+    is patched (the base disk stays at the product default). The setup is cluster-wide: no
+    other migration tests should run against the same cluster while it is active.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
