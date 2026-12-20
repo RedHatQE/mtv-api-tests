@@ -870,7 +870,10 @@ effect for non-vSphere providers.
 | `mtv-api-tests run` | Runs the tests. `--mode local` shells out to `uv run pytest`; `--mode job` runs `oc apply -f` against the manifest |
 
 Both accept `--category` (a pytest marker), and `run` accepts `--source-provider`, `--destination-provider`, `--storage-class`,
-`--test-filter` / `-k`, and `--job-yaml`. `generate` additionally accepts `--image` for the Job container image.
+`--test-filter` / `-k`, `--job-yaml`, and `--toehold` (run through the copy appliance transfer path; forwarded to
+pytest as `--toehold`, supported vSphere providers only, `--mode local` only — `--mode job` exits with an error (exit code 1)
+because the Job manifest's pytest command is fixed at `generate` time). `generate` additionally accepts `--image` for
+the Job container image.
 Both also accept `--explicit-vddk-image`: `generate` appends it to the Job's pytest command and to the local command it prints, and `run --mode local`
 passes it to pytest. `generate --explicit-vddk-image` exits with an error if the selected vSphere entry has no non-empty `vddk_init_image`.
 `run --mode job` applies an already-generated manifest and rejects the flag with an error, so give it to `generate`.
