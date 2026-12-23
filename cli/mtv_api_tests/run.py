@@ -177,7 +177,7 @@ def _run_local(
     category: str,
     test_filter: str,
     ocp_provider: dict[str, Any] | None,
-    explicit_vddk_image: bool,
+    extra_pytest_args: list[str] | None = None,
 ) -> None:
     """Execute tests locally via uv run pytest.
 
@@ -187,7 +187,10 @@ def _run_local(
         category: Pytest marker name (e.g. 'copyoffload', 'tier0').
         test_filter: Optional pytest -k filter.
         ocp_provider: OpenShift provider config dict, or None.
-        explicit_vddk_image: Pass --explicit-vddk-image to pytest.
+        extra_pytest_args: Additional pytest arguments decided by the caller (e.g. a
+            feature-mode flag such as --toehold or --explicit-vddk-image). Keeping them generic
+            means a new run option does not need a new parameter threaded through this shared
+            launcher.
 
     Raises:
         typer.Exit: With the pytest process return code.
@@ -207,8 +210,8 @@ def _run_local(
         cmd.extend(["-m", category])
     if test_filter:
         cmd.extend(["-k", test_filter])
-    if explicit_vddk_image:
-        cmd.append("--explicit-vddk-image")
+    if extra_pytest_args:
+        cmd.extend(extra_pytest_args)
 
     console.print(f"\n[bold]Running:[/bold] {shlex.join(cmd)}\n")
 
@@ -281,6 +284,7 @@ def run_command(
     storage_class: str,
     test_filter: str,
     job_yaml: str,
+    toehold: bool = False,
     explicit_vddk_image: bool = False,
 ) -> None:
     """Run tests locally or as an OpenShift Job.
@@ -293,11 +297,20 @@ def run_command(
         storage_class: OpenShift storage class name (empty for interactive/auto from OCP provider).
         test_filter: Pytest -k filter expression.
         job_yaml: Path to Job YAML file.
+        toehold: Whether to run migrations through the copy appliance transfer path
+            (supported vSphere versions only; local mode only).
         explicit_vddk_image: Pass --explicit-vddk-image to pytest (local mode only; rejected with job mode).
 
     Raises:
         typer.Exit: On test completion, missing configuration, or error.
     """
+    if toehold and explicit_vddk_image:
+        console.print(
+            "[red]Error: --toehold and --explicit-vddk-image are mutually exclusive: the product "
+            "prefers VDDK over the copy appliance, so --toehold clears vddkInitImage.[/red]"
+        )
+        raise typer.Exit(code=1)
+
     if mode == "job" and explicit_vddk_image:
         console.print(
             "[red]Error: --explicit-vddk-image cannot be applied to an existing manifest in job mode. "
@@ -308,6 +321,13 @@ def run_command(
     load_dotenv()
 
     if mode == "job":
+        if toehold:
+            console.print(
+                "[red]Error: --toehold is not supported with --mode job: the Job manifest's pytest "
+                "command is fixed at 'generate' time and cannot carry the flag. Run locally with "
+                "--mode local --toehold, or edit the manifest's pytest command by hand.[/red]"
+            )
+            raise typer.Exit(code=1)
         job_yaml_path = Path(job_yaml)
         if not job_yaml_path.exists():
             console.print(f"[red]Error: {job_yaml_path} not found. Run 'mtv-api-tests generate' first.[/red]")
@@ -362,4 +382,17 @@ def run_command(
         else:
             storage_class = Prompt.ask("  Enter storage class name")
 
-    _run_local(resolved_source, storage_class, resolved_category, test_filter, ocp_provider, explicit_vddk_image)
+    extra_pytest_args: list[str] = []
+    if explicit_vddk_image:
+        extra_pytest_args.append("--explicit-vddk-image")
+    if toehold:
+        extra_pytest_args.append("--toehold")
+
+    _run_local(
+        resolved_source,
+        storage_class,
+        resolved_category,
+        test_filter,
+        ocp_provider,
+        extra_pytest_args=extra_pytest_args or None,
+    )
