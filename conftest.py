@@ -181,6 +181,32 @@ _INCREMENTAL_INDEPENDENT_PREFIXES: tuple[str, ...] = ("test_check_",)
 _TOEHOLD_OWN_PROVIDER_FIXTURES = frozenset({"ca_crt_source_provider", "insecure_source_provider"})
 
 
+def _toehold_skip_reason(item: pytest.Item) -> str | None:
+    """Return the skip reason for a test item incompatible with --toehold, or None.
+
+    Args:
+        item (pytest.Item): Collected test item.
+
+    Returns:
+        str | None: Skip reason when the item cannot run under --toehold, else None.
+    """
+    if _TOEHOLD_OWN_PROVIDER_FIXTURES.intersection(item.fixturenames):
+        return (
+            "--toehold configures only the session source provider; this test "
+            "creates its own Provider, so keep it out of toehold runs"
+        )
+    if item.get_closest_marker("vddk_baseline"):
+        # The appliance setup clears the provider's vddkInitImage, so a test that
+        # compares a real VDDK transfer against another path would silently compare
+        # against the appliance instead. Keep it out of toehold runs rather than
+        # reporting a comparison the run cannot make.
+        return (
+            "--toehold clears the source provider's vddkInitImage; this test "
+            "needs a genuine VDDK baseline, run it without --toehold"
+        )
+    return None
+
+
 def pytest_addoption(parser):
     data_collector_group = parser.getgroup(name="DataCollector")
     teardown_group = parser.getgroup(name="Teardown")
@@ -777,29 +803,8 @@ def pytest_collection_modifyitems(session, config, items):
         # provider creation reads. Scope ordering already guarantees this
         # session-scoped setup runs before any class-scoped plan preparation.
         for item in items:
-            if _TOEHOLD_OWN_PROVIDER_FIXTURES.intersection(item.fixturenames):
-                item.add_marker(
-                    pytest.mark.skip(
-                        reason=(
-                            "--toehold configures only the session source provider; this test "
-                            "creates its own Provider, so keep it out of toehold runs"
-                        )
-                    )
-                )
-                continue
-            if item.get_closest_marker("vddk_baseline"):
-                # The appliance setup clears the provider's vddkInitImage, so a test that
-                # compares a real VDDK transfer against another path would silently compare
-                # against the appliance instead. Keep it out of toehold runs rather than
-                # reporting a comparison the run cannot make.
-                item.add_marker(
-                    pytest.mark.skip(
-                        reason=(
-                            "--toehold clears the source provider's vddkInitImage; this test "
-                            "needs a genuine VDDK baseline, run it without --toehold"
-                        )
-                    )
-                )
+            if skip_reason := _toehold_skip_reason(item=item):
+                item.add_marker(pytest.mark.skip(reason=skip_reason))
                 continue
             item.fixturenames.append("toehold_appliance")
 
