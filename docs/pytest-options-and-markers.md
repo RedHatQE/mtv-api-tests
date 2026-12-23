@@ -177,7 +177,7 @@ The fixture also clears the session provider's `vddkInitImage` setting: the prod
 when a VDDK image is configured, so leaving it set builds and validates the appliance and then transfers every disk over
 VDDK anyway. Immediately after patching, the setup asserts the product will choose the appliance (no provider
 `vddkInitImage`, no global `VDDK_IMAGE` on the controller deployment) and fails fast otherwise, so a silent fallback
-cannot pass as a toehold run. Provider settings are restored on teardown; providers outside a `--toehold` run keep their
+cannot pass as a toehold run. Passing `--toehold` together with `--explicit-vddk-image` exits with a usage error for the same reason. Provider settings are restored on teardown; providers outside a `--toehold` run keep their
 VDDK image untouched.
 
 Tests whose premise a toehold run cannot satisfy are skipped at collection time instead of

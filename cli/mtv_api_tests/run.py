@@ -284,7 +284,7 @@ def run_command(
     storage_class: str,
     test_filter: str,
     job_yaml: str,
-    toehold: bool,
+    toehold: bool = False,
     explicit_vddk_image: bool = False,
 ) -> None:
     """Run tests locally or as an OpenShift Job.
@@ -304,6 +304,13 @@ def run_command(
     Raises:
         typer.Exit: On test completion, missing configuration, or error.
     """
+    if toehold and explicit_vddk_image:
+        console.print(
+            "[red]Error: --toehold and --explicit-vddk-image are mutually exclusive: the product "
+            "prefers VDDK over the copy appliance, so --toehold clears vddkInitImage.[/red]"
+        )
+        raise typer.Exit(code=1)
+
     if mode == "job" and explicit_vddk_image:
         console.print(
             "[red]Error: --explicit-vddk-image cannot be applied to an existing manifest in job mode. "
