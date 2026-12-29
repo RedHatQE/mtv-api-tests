@@ -125,6 +125,14 @@ The defaults in this repository are a fast `2` second precopy interval and a `5`
 
 ## Cutover Timing
 
+<!-- anchor: per-vm cutover -->
+In addition to the plan-wide `spec.cutover`, MTV >= 5.1.0 supports per-VM cutover times via
+`spec.vmCutover` entries (`{"id": <source VM ID>, "cutover": <RFC3339 UTC>}`) on the Migration CR.
+A per-VM entry overrides the global cutover for that VM only; unlisted VMs keep the global value.
+The controller evaluates the effective cutover when a VM reaches `CopyingPaused`, so a past-due
+entry fires as soon as the current copy phase finishes. `utilities.migration_utils.patch_migration_vm_cutover`
+patch-replaces the whole array (merge-patch semantics), so callers pass the complete desired list.
+
 Warm tests do not cut over immediately by default. They compute the cutover timestamp in UTC from `mins_before_cutover`:
 
 ```195:200:utilities/migration_utils.py
@@ -233,6 +241,7 @@ These are the main warm configurations currently defined in `tests/tests_config/
 - `test_mtv_clusterrole_warm_migration_with_scc`: same, plus an SCC RoleBinding for the default ServiceAccount
 - `test_warm_migration_comprehensive`: warm migration with static IP, PVC naming, target labels, affinity, and custom VM namespace coverage
 - `test_warm_migration_xfs`: warm migration that verifies XFS v4 filesystem compatibility after cutover
+- `test_warm_per_vm_cutover`: warm migration where each VM is finalized by its own `spec.vmCutover` entry (MTV-6339, MTV >= 5.1.0)
 - `test_copyoffload_warm_migration`: warm migration through the vSphere copy-offload path
 
 ## What Warm Tests Validate

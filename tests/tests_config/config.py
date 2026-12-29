@@ -51,6 +51,21 @@ tests_params: dict = {
         ],
         "warm_migration": True,
     },
+    "test_warm_per_vm_cutover": {
+        "virtual_machines": [
+            {
+                "name": "mtv-tests-rhel8",
+                "source_vm_power": "on",
+                "guest_agent": True,
+            },
+            {
+                "name": "mtv-rhel8-warm-2disks2nics",
+                "source_vm_power": "on",
+                "guest_agent": True,
+            },
+        ],
+        "warm_migration": True,
+    },
     "test_cold_migration_network_ip_mode": {
         "virtual_machines": [
             {

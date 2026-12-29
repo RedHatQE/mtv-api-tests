@@ -198,3 +198,26 @@ def get_cutover_value(current_cutover: bool = False) -> datetime:
         return datetime_utc
 
     return datetime_utc + timedelta(minutes=int(py_config["mins_before_cutover"]))
+
+
+def patch_migration_vm_cutover(migration: Migration, vm_cut_over: list[dict[str, str]]) -> None:
+    """Set per-VM cutover times on a running Migration.
+
+    Replaces the whole ``spec.vmCutover`` array (Kubernetes merge-patch
+    semantics for arrays), so callers pass the complete desired list.
+    Entries are ``{"id": <source VM ID>, "cutover": <RFC3339 UTC string>}``.
+    Used by per-VM cutover scenarios (MTV-6339); requires MTV >= 5.1.0.
+
+    Args:
+        migration (Migration): The running Migration CR to patch.
+        vm_cut_over (list[dict[str, str]]): Per-VM cutover entries.
+    """
+    ResourceEditor(
+        patches={
+            migration: {
+                "spec": {
+                    "vmCutover": vm_cut_over,
+                }
+            }
+        }
+    ).update()
