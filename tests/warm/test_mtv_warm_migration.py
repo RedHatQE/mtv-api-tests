@@ -1208,7 +1208,9 @@ class TestWarmPerVMCutover(PostMigrationChecksMixin):
             if phase == _VM_COMPLETED_PHASE:
                 break
 
-        assert _get_vm_phase(migration=migration, vm_id=second_vm_id) != _VM_COMPLETED_PHASE, (
+        second_vm_phase = _get_vm_phase(migration=migration, vm_id=second_vm_id)
+        assert second_vm_phase, "Second VM missing from Migration status before cutover"
+        assert second_vm_phase != _VM_COMPLETED_PHASE, (
             "Second VM completed together with the first VM: per-VM cutover did not isolate the VMs"
         )
         assert get_plan_migration_status(plan=self.plan_resource) == Plan.Status.EXECUTING, (
