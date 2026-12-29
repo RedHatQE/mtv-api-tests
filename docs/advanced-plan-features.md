@@ -131,7 +131,7 @@ inherited `test_check_*` methods from `PostMigrationChecksMixin`. Feature suites
 | Shared disk, Windows | `test_label_shared_disk` → storagemap → networkmap → plan → migrate → `test_verify_shared_disk_data` → inherited `test_check_*` | `TestSharedDiskWindowsMigration` |
 | Plan archive (6-step) | storagemap → networkmap → plan → migrate (expected failure) → `test_archive_and_delete_plan` → `test_verify_pvc_cleanup` | `TestPlanArchivePvcCleanup` |
 | Plan readiness (3-step) | storagemap → networkmap → plan, no migration | `TestColdDualNicSameNetworkPlanValidation` |
-| Negative plan validation (5-step) | storagemap → networkmap → plan → verify validation error → verify migration start blocked | `TestNonexistentVmPreferencePlanValidation` |
+| Negative plan validation (5-step) | storagemap → networkmap → plan → verify validation error → verify migration start blocked | `TestNonexistentVmPreferencePlanValidation`, `TestNonexistentVmInstanceTypePlanValidation` |
 
 ## Typical usage
 
