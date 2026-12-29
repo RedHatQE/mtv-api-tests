@@ -298,7 +298,7 @@ def run_command(
         test_filter: Pytest -k filter expression.
         job_yaml: Path to Job YAML file.
         toehold: Whether to run migrations through the copy appliance transfer path
-            (supported vSphere versions only; local mode only).
+            (supported vSphere providers only; local mode only).
         explicit_vddk_image: Pass --explicit-vddk-image to pytest (local mode only; rejected with job mode).
 
     Raises:

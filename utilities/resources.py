@@ -8,7 +8,7 @@ from ocp_resources.plan import Plan
 from ocp_resources.resource import Resource
 from simple_logger.logger import get_logger
 
-from utilities.naming import K8S_NAME_MAX_LENGTH, generate_name_with_uuid, truncate_resource_name
+from utilities.naming import generate_name_with_uuid, truncate_resource_name
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient

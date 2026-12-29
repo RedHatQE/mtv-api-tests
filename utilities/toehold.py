@@ -17,9 +17,10 @@ from timeout_sampler import TimeoutSampler, TimeoutExpiredError
 
 from utilities.copyoffload_constants import FORKLIFT_CONTROLLER_NAME
 from utilities.naming import K8S_NAME_MAX_LENGTH
-from utilities.resources import create_and_store_resource
+from utilities.resources import create_and_store_resource, unregister_teardown_resource
 
 if TYPE_CHECKING:
+    import pytest
     from kubernetes.dynamic import DynamicClient
 
     from libs.providers.vmware import VMWareProvider
@@ -81,6 +82,58 @@ TOEHOLD_CONFIG_BY_PROVIDER = {
 }
 
 
+# Fixtures that build their own source Provider resource (certificate-field and
+# insecure-connection variants). The toehold appliance setup patches only the session provider,
+# so a test using one of these would migrate over the VDDK path while its Plan readiness check
+# reported appliance-path coverage.
+_TOEHOLD_OWN_PROVIDER_FIXTURES = frozenset({"ca_crt_source_provider", "insecure_source_provider"})
+
+
+def is_xdist_multi_worker(config: pytest.Config) -> bool:
+    """Return whether pytest is running with multiple xdist workers.
+
+    Args:
+        config (pytest.Config): Active pytest config.
+
+    Returns:
+        bool: True when running under an xdist worker or with ``-n`` > 1 / ``auto`` / ``logical``.
+    """
+    if getattr(config, "workerinput", None) is not None:
+        return True
+    numprocesses = config.getoption("numprocesses", default=None)
+    if numprocesses is None:
+        return False
+    if isinstance(numprocesses, int):
+        return numprocesses > 1
+    return str(numprocesses) not in ("0", "1")
+
+
+def toehold_skip_reason(item: pytest.Item) -> str | None:
+    """Return the skip reason for a test item incompatible with --toehold, or None.
+
+    Args:
+        item (pytest.Item): Collected test item.
+
+    Returns:
+        str | None: Skip reason when the item cannot run under --toehold, else None.
+    """
+    if _TOEHOLD_OWN_PROVIDER_FIXTURES.intersection(item.fixturenames):
+        return (
+            "--toehold configures only the session source provider; this test "
+            "creates its own Provider, so keep it out of toehold runs"
+        )
+    if item.get_closest_marker("vddk_baseline"):
+        # The appliance setup clears the provider's vddkInitImage, so a test that
+        # compares a real VDDK transfer against another path would silently compare
+        # against the appliance instead. Keep it out of toehold runs rather than
+        # reporting a comparison the run cannot make.
+        return (
+            "--toehold clears the source provider's vddkInitImage; this test "
+            "needs a genuine VDDK baseline, run it without --toehold"
+        )
+    return None
+
+
 def toehold_usage_error(
     provider_name: str,
     provider_type: str | None,
@@ -91,7 +144,7 @@ def toehold_usage_error(
     Args:
         provider_name (str): Selected source provider name from the test config.
         provider_type (str | None): Provider type (None when the provider is not configured).
-        provider_data (dict[str, Any]): Source provider configuration data.
+        provider_data (dict[str, Any]): Source provider configuration data from providers JSON.
 
     Returns:
         str | None: The usage error message, or None when the provider supports toehold.
@@ -100,7 +153,7 @@ def toehold_usage_error(
         return (
             f"--toehold has no copy appliance configuration for source provider "
             f"'{provider_name}' (type '{provider_type}', version "
-            f"'{provider_data.get('version', 'unknown')}'). Supported providers: "
+            f"'{provider_data['version']}'). Supported providers: "
             f"{', '.join(TOEHOLD_CONFIG_BY_PROVIDER)}."
         )
     return None
@@ -194,9 +247,10 @@ def patch_provider_copy_appliance_settings(
 ) -> ResourceEditor:
     """Patch the provider's copy appliance settings, with backup for restore.
 
-    Mirrors the UI copy-appliance flow: the disk-transfer-method annotation and the
-    provider settings carrying the placement managed object IDs together drive the
-    provider controller to create the CopyApplianceTemplate from them.
+    Mirrors the UI copy-appliance flow: sets the disk-transfer-method annotation and the
+    provider placement settings (managed object IDs) so the provider controller generates
+    the copy appliance SSH keypair secrets before the suite creates the
+    CopyApplianceTemplate.
 
     The provider's vddkInitImage is cleared in the same patch: the product gives VDDK
     priority over the copy appliance, so otherwise the appliance is validated but never used.
@@ -212,11 +266,10 @@ def patch_provider_copy_appliance_settings(
     Returns:
         ResourceEditor: Editor applied with backup_resources=True; call restore() on teardown.
     """
-    return ResourceEditor(
+    editor = ResourceEditor(
         patches={
             provider: {
-                # Same annotation the UI sets for a copy-appliance provider: the controller
-                # gates the template creation on it.
+                # Same annotation the UI sets for a copy-appliance provider.
                 "metadata": {
                     "annotations": {
                         UI_DISK_TRANSFER_METHOD_ANNOTATION: "copy-appliance",
@@ -239,6 +292,8 @@ def patch_provider_copy_appliance_settings(
             }
         }
     )
+    editor.update(backup_resources=True)
+    return editor
 
 
 def assert_copy_appliance_path_enabled(
@@ -375,7 +430,6 @@ def resolve_copy_appliance_placement(
 
 def create_provider_copy_appliance_template(
     ocp_admin_client: DynamicClient,
-    toehold_config: dict[str, Any],
     placement: dict[str, str],
     fixture_store: dict[str, Any],
     provider: Provider,
@@ -392,7 +446,6 @@ def create_provider_copy_appliance_template(
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
-        toehold_config (dict[str, Any]): Validated toehold configuration.
         placement (dict[str, str]): Placement managed object IDs from
             resolve_copy_appliance_placement, keyed by the toehold config keys
             (datastore, folder, network, resource_pool).
@@ -439,7 +492,7 @@ def create_provider_copy_appliance_template(
         namespace=provider.namespace,
         kind_dict=template_body,
         # The caller owns the fixed name; the pre-check above covers the common case and this
-        # covers the race with the provider controller creating it concurrently.
+        # covers a concurrent actor creating the same template between check and deploy.
         on_conflict="fail",
     )
 
@@ -546,11 +599,14 @@ class ToeholdClusterState:
             updated.
         controller_editor (ResourceEditor | None): ForkliftController feature-gate editor,
             once applied.
+        copy_appliance_template (CopyApplianceTemplate | None): Created CopyApplianceTemplate
+            CR, deleted before restoring Provider settings and ForkliftController on teardown.
     """
 
     settings_editor: ResourceEditor | None = field(default=None)
     forklift_controller: ForkliftController | None = field(default=None)
     controller_editor: ResourceEditor | None = field(default=None)
+    copy_appliance_template: CopyApplianceTemplate | None = field(default=None)
 
 
 def apply_toehold_setup(
@@ -597,7 +653,6 @@ def apply_toehold_setup(
         toehold_config=toehold_config,
         placement=placement,
     )
-    state.settings_editor.update(backup_resources=True)
     assert_copy_appliance_path_enabled(
         provider=ocp_provider,
         ocp_admin_client=ocp_admin_client,
@@ -616,14 +671,14 @@ def apply_toehold_setup(
     # The template completes the setup the way the UI's disk-transfer finish action does:
     # the provider settings alone do not make the controller create it. The provider's
     # pull access to the nbd imagestream is covered by the MTV-7457 product fix.
+    state.copy_appliance_template = create_provider_copy_appliance_template(
+        ocp_admin_client=ocp_admin_client,
+        placement=placement,
+        fixture_store=fixture_store,
+        provider=ocp_provider,
+    )
     wait_copy_appliance_template_ready(
-        copy_appliance_template=create_provider_copy_appliance_template(
-            ocp_admin_client=ocp_admin_client,
-            toehold_config=toehold_config,
-            placement=placement,
-            fixture_store=fixture_store,
-            provider=ocp_provider,
-        ),
+        copy_appliance_template=state.copy_appliance_template,
         provider=ocp_provider,
     )
 
@@ -647,23 +702,39 @@ def _provider_exists(ocp_admin_client: DynamicClient, provider: Provider) -> boo
 def restore_toehold_setup(
     ocp_admin_client: DynamicClient,
     state: ToeholdClusterState,
+    fixture_store: dict[str, Any],
     provider: Provider | None = None,
+    skip_teardown: bool = False,
 ) -> None:
-    """Restore the provider settings and ForkliftController feature gate applied by setup.
+    """Delete the CopyApplianceTemplate and restore provider and controller changes.
+
+    The CopyApplianceTemplate is deleted first (unless ``--skip-teardown`` is set) while the
+    Provider's copy-appliance settings and the ForkliftController feature gate are still
+    active, so the template controller can cleanly reconcile finalizers and remove the
+    template VM in vSphere before Provider settings and ForkliftController are restored.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
         state (ToeholdClusterState): Changes actually applied by the setup; unset fields are
             skipped, so a partially applied setup restores only what it changed.
+        fixture_store (dict[str, Any]): Session fixture store; the deleted template is
+            unregistered from it so session teardown does not attempt a second delete.
         provider (Provider | None): The session provider; its settings restore is skipped when
             session cleanup already deleted it (nothing left to restore).
+        skip_teardown (bool): When True (``--skip-teardown``), leave the CopyApplianceTemplate
+            in place while still restoring cluster-wide settings.
     """
     try:
-        if state.settings_editor and (
-            provider is None or _provider_exists(ocp_admin_client=ocp_admin_client, provider=provider)
-        ):
-            state.settings_editor.restore()
+        if not skip_teardown and state.copy_appliance_template:
+            if state.copy_appliance_template.clean_up(wait=True):
+                unregister_teardown_resource(fixture_store=fixture_store, resource=state.copy_appliance_template)
     finally:
-        if state.controller_editor and state.forklift_controller:
-            state.controller_editor.restore()
-            _wait_for_forklift_controller_running(forklift_controller=state.forklift_controller)
+        try:
+            if state.settings_editor and (
+                provider is None or _provider_exists(ocp_admin_client=ocp_admin_client, provider=provider)
+            ):
+                state.settings_editor.restore()
+        finally:
+            if state.controller_editor and state.forklift_controller:
+                state.controller_editor.restore()
+                _wait_for_forklift_controller_running(forklift_controller=state.forklift_controller)

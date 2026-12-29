@@ -43,6 +43,7 @@ markers =
     copyoffload: Copy-offload (XCOPY) tests
     copyoffload_sanity: Copy-offload sanity tests - core scenarios for quick validation
     copyoffload_snapshots: Copy-offload snapshot tests (vSphere only)
+    vddk_baseline: test requires a genuine VDDK transfer (incompatible with --toehold, which clears vddkInitImage)
     shared_disk: Shared disk migration tests (vSphere only)
     incremental: marks tests as incremental (xfail on previous failure)
     min_mtv_version: mark test to require minimum MTV version (e.g., @pytest.mark.min_mtv_version("2.6.0"))
@@ -57,11 +58,13 @@ markers =
     ca_crt: CA certificate field (ca.crt) provider secret tests
     aap: AAP (Ansible Automation Platform) hook integration tests (vSphere only)
     upgrade: MTV operator upgrade tests
+    ipv6: IPv6 migration tests
+    udn: UDN (User-Defined Network) primary-network target-namespace migration tests
 
 junit_logging = all
 ```
 
-That is 23 registered markers. Because `--strict-markers` is on, any `@pytest.mark.<name>` that is not listed above is a collection-time error, not a warning.
+That is 24 registered markers. Because `--strict-markers` is on, any `@pytest.mark.<name>` that is not listed above is a collection-time error, not a warning.
 
 What that means in day-to-day use:
 
@@ -104,7 +107,7 @@ for item in items:
 
 ## Marker reference
 
-`pytest.ini` registers 23 markers. The descriptions below are taken verbatim from that file.
+`pytest.ini` registers 24 markers. The descriptions below are taken verbatim from that file.
 
 | Marker | Registered description | Kind |
 | --- | --- | --- |
@@ -115,10 +118,10 @@ for item in items:
 | `copyoffload` | Copy-offload (XCOPY) tests | Scenario |
 | `copyoffload_sanity` | Copy-offload sanity tests - core scenarios for quick validation | Scenario |
 | `copyoffload_snapshots` | Copy-offload snapshot tests (vSphere only) | Scenario |
-| `vddk_baseline` | The test needs a genuine standard (VDDK/direct) transfer as its baseline — a VDDK-vs-XCOPY comparison or a non-XCOPY fallback check; a `--toehold` run skips it at collection time, since toehold clears the provider's `vddkInitImage` and the transfer would silently run on the appliance | Scenario |
+| `vddk_baseline` | test requires a genuine VDDK transfer (incompatible with --toehold, which clears vddkInitImage) | Scenario |
 | `shared_disk` | Shared disk migration tests (vSphere only) | Scenario |
-| `incremental` | Marks tests as incremental (xfail on previous failure) | Lifecycle |
-| `min_mtv_version` | Mark test to require minimum MTV version (e.g., `@pytest.mark.min_mtv_version("2.6.0")`) | Lifecycle |
+| `incremental` | marks tests as incremental (xfail on previous failure) | Lifecycle |
+| `min_mtv_version` | mark test to require minimum MTV version (e.g., `@pytest.mark.min_mtv_version("2.6.0")`) | Lifecycle |
 | `ova` | OVA provider-specific tests | Provider |
 | `vsphere` | vSphere provider-specific tests | Provider |
 | `esxi` | ESXi provider-specific tests | Provider |
@@ -130,6 +133,8 @@ for item in items:
 | `ca_crt` | CA certificate field (ca.crt) provider secret tests | Integration |
 | `aap` | AAP (Ansible Automation Platform) hook integration tests (vSphere only) | Integration |
 | `upgrade` | MTV operator upgrade tests | Integration |
+| `ipv6` | IPv6 migration tests | Scenario |
+| `udn` | UDN (User-Defined Network) primary-network target-namespace migration tests | Scenario |
 
 ### Which files apply each marker
 
@@ -157,7 +162,7 @@ Scenario markers:
   `copyoffload/test_copyoffload_migration.py`, `deep_inspection/test_plan_driven_di.py`,
   `warm/test_mtv_warm_clusterrole_migration.py`, `warm/test_mtv_warm_migration.py`,
   `warm/test_warm_migration_comprehensive.py`, `warm/test_warm_migration_xfs.py`
-- `copyoffload`, `copyoffload_sanity`, `copyoffload_snapshots`:
+- `copyoffload`, `copyoffload_sanity`, `copyoffload_snapshots`, `vddk_baseline`:
   `copyoffload/test_copyoffload_migration.py` only
 - `shared_disk`:
   `shared_disk/test_shared_disk_rhel_migration.py`, `shared_disk/test_shared_disk_windows_migration.py`
@@ -166,7 +171,7 @@ There is no toehold marker: the toehold transfer path is a command-line toggle (
 [Suite-specific pytest options](#suite-specific-pytest-options)), not a per-test selection. The appliance configuration is
 hardcoded per source provider in `utilities/toehold.py`; when the flag is passed with a provider that has an entry in the map, the
 session-scoped `toehold_appliance` fixture (feature flag, provider settings) is attached to
-every collected test at collection time — the same tests run
+every non-skipped collected test at collection time — the same tests run
 unchanged, only the disk transfer path differs. The configured placement names and inventory
 paths are resolved to vCenter managed object IDs at setup time and patched onto the provider
 (the same flow the UI applies); the suite then creates the CopyApplianceTemplate — the step

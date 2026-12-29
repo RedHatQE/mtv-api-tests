@@ -1001,7 +1001,7 @@ class VMWareProvider(BaseProvider):
         finally:
             container.Destroy()
 
-    def get_folder_by_path(self, path: str) -> Any:
+    def get_folder_by_path(self, path: str) -> vim.Folder:
         """Traverse an inventory path to a VM folder object.
 
         Args:
@@ -1009,7 +1009,7 @@ class VMWareProvider(BaseProvider):
                 ``vm`` names the datacenter's VM folder itself.
 
         Returns:
-            Any: The pyVmomi Folder object at the path.
+            vim.Folder: The pyVmomi Folder object at the path.
 
         Raises:
             ValueError: If a path segment does not resolve.
@@ -1034,7 +1034,7 @@ class VMWareProvider(BaseProvider):
             folder = child
         return folder
 
-    def get_resource_pool_by_path(self, path: str) -> Any:
+    def get_resource_pool_by_path(self, path: str) -> vim.ResourcePool:
         """Traverse an inventory path to a resource pool.
 
         Args:
@@ -1043,7 +1043,7 @@ class VMWareProvider(BaseProvider):
                 or host resolves to its root resource pool.
 
         Returns:
-            Any: The pyVmomi ResourcePool object at the path.
+            vim.ResourcePool: The pyVmomi ResourcePool object at the path.
 
         Raises:
             ValueError: If a path segment does not resolve to a resource pool.

@@ -77,7 +77,9 @@ from utilities.toehold import (
     ToeholdClusterState,
     apply_toehold_setup,
     get_toehold_config,
+    is_xdist_multi_worker,
     restore_toehold_setup,
+    toehold_skip_reason,
     toehold_usage_error,
 )
 from utilities.must_gather import (
@@ -172,39 +174,6 @@ _CLASS_MUST_GATHER_ERROR = pytest.StashKey[Exception]()
 _INCREMENTAL_INDEPENDENT_PREFIXES: tuple[str, ...] = ("test_check_",)
 
 # Pytest start
-
-
-# Fixtures that build their own source Provider resource (certificate-field and
-# insecure-connection variants). The toehold appliance setup patches only the session provider,
-# so a test using one of these would migrate over the VDDK path while its Plan readiness check
-# reported appliance-path coverage.
-_TOEHOLD_OWN_PROVIDER_FIXTURES = frozenset({"ca_crt_source_provider", "insecure_source_provider"})
-
-
-def _toehold_skip_reason(item: pytest.Item) -> str | None:
-    """Return the skip reason for a test item incompatible with --toehold, or None.
-
-    Args:
-        item (pytest.Item): Collected test item.
-
-    Returns:
-        str | None: Skip reason when the item cannot run under --toehold, else None.
-    """
-    if _TOEHOLD_OWN_PROVIDER_FIXTURES.intersection(item.fixturenames):
-        return (
-            "--toehold configures only the session source provider; this test "
-            "creates its own Provider, so keep it out of toehold runs"
-        )
-    if item.get_closest_marker("vddk_baseline"):
-        # The appliance setup clears the provider's vddkInitImage, so a test that
-        # compares a real VDDK transfer against another path would silently compare
-        # against the appliance instead. Keep it out of toehold runs rather than
-        # reporting a comparison the run cannot make.
-        return (
-            "--toehold clears the source provider's vddkInitImage; this test "
-            "needs a genuine VDDK baseline, run it without --toehold"
-        )
-    return None
 
 
 def pytest_addoption(parser):
@@ -723,14 +692,20 @@ def pytest_collection_modifyitems(session, config, items):
         # closure at item creation, before this hook runs. Appending to fixturenames is the way
         # to attach a fixture at collection time.
         if config.getoption("toehold"):
-            if not source_provider_data:
+            configured_source_provider = py_config.get("source_provider")
+            if not configured_source_provider:
                 pytest.exit(
                     "--toehold requires an explicit --tc=source_provider: the appliance setup is "
                     "attached at collection time, before pool selection runs.",
                     returncode=pytest.ExitCode.USAGE_ERROR,
                 )
+            if not source_provider_data:
+                pytest.exit(
+                    f"--toehold source provider '{configured_source_provider}' was not found in the providers JSON.",
+                    returncode=pytest.ExitCode.USAGE_ERROR,
+                )
             if usage_error := toehold_usage_error(
-                provider_name=py_config["source_provider"],
+                provider_name=configured_source_provider,
                 provider_type=source_provider_type,
                 provider_data=source_provider_data,
             ):
@@ -789,6 +764,12 @@ def pytest_collection_modifyitems(session, config, items):
                         item.add_marker(ipv6_skip)
 
     if config.getoption("toehold"):
+        if is_xdist_multi_worker(config=config):
+            pytest.exit(
+                "--toehold mutates cluster-wide ForkliftController state and cannot run with "
+                "pytest-xdist multi-worker execution (-n > 1 or -n auto); run serially (-n 0).",
+                returncode=pytest.ExitCode.USAGE_ERROR,
+            )
         if config.getoption("explicit_vddk_image"):
             pytest.exit(
                 "--toehold and --explicit-vddk-image are mutually exclusive: the product prefers "
@@ -803,7 +784,7 @@ def pytest_collection_modifyitems(session, config, items):
         # provider creation reads. Scope ordering already guarantees this
         # session-scoped setup runs before any class-scoped plan preparation.
         for item in items:
-            if skip_reason := _toehold_skip_reason(item=item):
+            if skip_reason := toehold_skip_reason(item=item):
                 item.add_marker(pytest.mark.skip(reason=skip_reason))
                 continue
             item.fixturenames.append("toehold_appliance")
@@ -1454,10 +1435,11 @@ def source_provider(
 
 @pytest.fixture(scope="session")
 def toehold_config(selected_source_provider: str, source_provider: BaseProvider) -> dict[str, Any]:
-    """Resolve the hardcoded toehold appliance configuration for the source provider.
+    """Resolve the hardcoded toehold placement configuration for the source provider.
 
-    Attached to all collected tests at collection time when --toehold is passed; the appliance
-    configuration (placement and dev images) is hardcoded per provider in utilities/toehold.py.
+    Consumed by the collection-attached ``toehold_appliance`` fixture when ``--toehold`` is
+    passed; the per-provider placement settings (datacenter, datastore, folder, network,
+    resource pool) live in ``TOEHOLD_CONFIG_BY_PROVIDER`` in ``utilities/toehold.py``.
 
     Args:
         selected_source_provider (str): Selected source provider key from the test config.
@@ -1478,6 +1460,7 @@ def toehold_config(selected_source_provider: str, source_provider: BaseProvider)
 
 @pytest.fixture(scope="session")
 def toehold_appliance(
+    request: pytest.FixtureRequest,
     ocp_admin_client: DynamicClient,
     source_provider: BaseProvider,
     toehold_config: dict[str, Any],
@@ -1490,13 +1473,15 @@ def toehold_appliance(
     the same flow the UI applies) and clears its VDDK image, and enables the copy appliance
     feature on the ForkliftController. The suite then creates the provider's
     CopyApplianceTemplate (the step the UI's disk-transfer finish action performs) and waits
-    for the provider controller to build it and run its appliance check. Both the provider
-    settings and the ForkliftController feature gate are restored on session teardown (no
-    other controller config is patched; the base disk stays at the product default). The
-    setup is cluster-wide: no other migration tests should run against the same cluster while
-    it is active.
+    for the provider controller to build it and run its appliance check. On session teardown,
+    the CopyApplianceTemplate is deleted first (unless ``--skip-teardown`` is set), and then
+    both the provider settings and the ForkliftController feature gate are restored (no other
+    controller config is patched; the base disk stays at the product default). The setup is
+    cluster-wide: no other migration tests should run against the same cluster while it is
+    active.
 
     Args:
+        request (pytest.FixtureRequest): Pytest fixture request (reads ``--skip-teardown``).
         ocp_admin_client (DynamicClient): OpenShift admin client.
         source_provider (BaseProvider): Source provider instance.
         toehold_config (dict[str, Any]): Validated toehold configuration.
@@ -1533,7 +1518,9 @@ def toehold_appliance(
         restore_toehold_setup(
             ocp_admin_client=ocp_admin_client,
             state=state,
+            fixture_store=fixture_store,
             provider=ocp_provider,
+            skip_teardown=bool(request.config.getoption("skip_teardown")),
         )
 
 
