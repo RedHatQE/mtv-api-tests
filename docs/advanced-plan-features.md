@@ -84,6 +84,7 @@ Each entry of `virtual_machines` describes one source VM or template.
 | `luks` | Marks the VM as having a LUKS-encrypted disk | `True` |
 | `luks_passphrase` | Per-VM LUKS passphrase override | `"WRONGPASSWORD"` |
 | `migrate_shared_disks` | `True` for the shared-disk owner VM, `False` for the consumer | `True` |
+| `preference` | Overrides OS preference detection via `spec.vms[].preference` (resolves a namespaced `VirtualMachinePreference` in the target namespace first, then a cluster-scoped `VirtualMachineClusterPreference`; requires MTV 5.1+) | `"rhel.9"` |
 | `add_nic` | Attach an extra NIC to the clone (vSphere only) | `True` |
 | `add_nic_start_connected` | Required when `add_nic` is `True`; `False` yields a disconnected NIC | `False` |
 | `win_os` | Hyper-V guest OS override; must be a bool | `False` |
@@ -130,6 +131,7 @@ inherited `test_check_*` methods from `PostMigrationChecksMixin`. Feature suites
 | Shared disk, Windows | `test_label_shared_disk` → storagemap → networkmap → plan → migrate → `test_verify_shared_disk_data` → inherited `test_check_*` | `TestSharedDiskWindowsMigration` |
 | Plan archive (6-step) | storagemap → networkmap → plan → migrate (expected failure) → `test_archive_and_delete_plan` → `test_verify_pvc_cleanup` | `TestPlanArchivePvcCleanup` |
 | Plan readiness (3-step) | storagemap → networkmap → plan, no migration | `TestColdDualNicSameNetworkPlanValidation` |
+| Negative plan validation (5-step) | storagemap → networkmap → plan → verify validation error → verify migration start blocked | `TestNonexistentVmPreferencePlanValidation` |
 
 ## Typical usage
 

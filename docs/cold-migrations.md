@@ -178,6 +178,9 @@ Other cold classes extend the pattern with extra verification steps. The pattern
 - **4-step plan-readiness pattern** in `tests/cold/test_ca_crt_migration.py`: `test_verify_ca_crt_secret` -> storagemap -> networkmap -> plan. No migration is executed.
 - **3-step plan-readiness pattern** in `tests/cold/test_dual_nic_cold_migration.py`: storagemap -> networkmap -> plan. Plan readiness alone proves the per-NIC NetworkMap is
   accepted.
+- **5-step negative plan-validation pattern** in `tests/cold/test_plan_preference_validation.py` (`TestNonexistentVmPreferencePlanValidation`, config key
+  `test_nonexistent_vm_preference_plan_validation`): storagemap -> networkmap -> plan -> verify validation error -> verify migration start blocked. Proves that a nonexistent
+  per-VM `preference` fails Plan validation and prevents a `Migration` from starting.
 
 ## 1. Prepare The Plan
 
