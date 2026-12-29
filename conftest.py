@@ -692,13 +692,13 @@ def pytest_collection_modifyitems(session, config, items):
         # closure at item creation, before this hook runs. Appending to fixturenames is the way
         # to attach a fixture at collection time.
         if config.getoption("toehold"):
-            configured_source_provider = py_config.get("source_provider")
-            if not configured_source_provider:
+            if "source_provider" not in py_config or not py_config["source_provider"]:
                 pytest.exit(
                     "--toehold requires an explicit --tc=source_provider: the appliance setup is "
                     "attached at collection time, before pool selection runs.",
                     returncode=pytest.ExitCode.USAGE_ERROR,
                 )
+            configured_source_provider = py_config["source_provider"]
             if not source_provider_data:
                 pytest.exit(
                     f"--toehold source provider '{configured_source_provider}' was not found in the providers JSON.",

@@ -96,10 +96,11 @@ def is_xdist_multi_worker(config: pytest.Config) -> bool:
         config (pytest.Config): Active pytest config.
 
     Returns:
-        bool: True when running under an xdist worker or with ``-n`` > 1 / ``auto`` / ``logical``.
+        bool: True when running with more than one xdist worker (``-n`` > 1 / ``auto`` / ``logical``).
     """
-    if getattr(config, "workerinput", None) is not None:
-        return True
+    workerinput = getattr(config, "workerinput", None)
+    if isinstance(workerinput, dict):
+        return int(workerinput.get("workercount", 0)) > 1
     numprocesses = config.getoption("numprocesses", default=None)
     if numprocesses is None:
         return False
@@ -699,6 +700,45 @@ def _provider_exists(ocp_admin_client: DynamicClient, provider: Provider) -> boo
     )
 
 
+def _delete_copy_appliance_template(
+    ocp_admin_client: DynamicClient,
+    state: ToeholdClusterState,
+    fixture_store: dict[str, Any],
+    provider: Provider | None,
+) -> None:
+    """Delete the session's CopyApplianceTemplate while the appliance settings are still active.
+
+    Covers both a fully created template (stored on ``state.copy_appliance_template``) and a
+    template whose post-create ``deploy(wait=True)`` timed out (tracked in ``fixture_store``
+    before deploy), so finalizer and vSphere template cleanup run before Provider settings and
+    ``ForkliftController`` are restored.
+
+    Args:
+        ocp_admin_client (DynamicClient): OpenShift admin client.
+        state (ToeholdClusterState): Cluster state holding the created template handle, if any.
+        fixture_store (dict[str, Any]): Session fixture store; the deleted template is
+            unregistered so session teardown does not attempt a second delete.
+        provider (Provider | None): Session source provider, used to locate a tracked template
+            when ``deploy(wait=True)`` failed before returning a handle.
+    """
+    template = state.copy_appliance_template
+    if template is None and provider is not None:
+        template_name = copy_appliance_template_name(provider=provider)
+        tracked_templates = fixture_store.get("teardown", {}).get(CopyApplianceTemplate.kind, [])
+        if any(
+            entry.get("name") == template_name and entry.get("namespace") == provider.namespace
+            for entry in tracked_templates
+        ):
+            template = CopyApplianceTemplate(
+                name=template_name,
+                namespace=provider.namespace,
+                client=ocp_admin_client,
+            )
+
+    if template is not None and template.clean_up(wait=True):
+        unregister_teardown_resource(fixture_store=fixture_store, resource=template)
+
+
 def restore_toehold_setup(
     ocp_admin_client: DynamicClient,
     state: ToeholdClusterState,
@@ -706,35 +746,33 @@ def restore_toehold_setup(
     provider: Provider | None = None,
     skip_teardown: bool = False,
 ) -> None:
-    """Delete the CopyApplianceTemplate and restore provider and controller changes.
-
-    The CopyApplianceTemplate is deleted first (unless ``--skip-teardown`` is set) while the
-    Provider's copy-appliance settings and the ForkliftController feature gate are still
-    active, so the template controller can cleanly reconcile finalizers and remove the
-    template VM in vSphere before Provider settings and ForkliftController are restored.
+    """Restore cluster state modified by the toehold setup.
 
     Args:
         ocp_admin_client (DynamicClient): OpenShift admin client.
         state (ToeholdClusterState): Changes actually applied by the setup; unset fields are
             skipped, so a partially applied setup restores only what it changed.
-        fixture_store (dict[str, Any]): Session fixture store; the deleted template is
-            unregistered from it so session teardown does not attempt a second delete.
+        fixture_store (dict[str, Any]): Session fixture store tracking created resources.
         provider (Provider | None): The session provider; its settings restore is skipped when
             session cleanup already deleted it (nothing left to restore).
         skip_teardown (bool): When True (``--skip-teardown``), leave the CopyApplianceTemplate
             in place while still restoring cluster-wide settings.
     """
     try:
-        if not skip_teardown and state.copy_appliance_template:
-            if state.copy_appliance_template.clean_up(wait=True):
-                unregister_teardown_resource(fixture_store=fixture_store, resource=state.copy_appliance_template)
+        if not skip_teardown:
+            _delete_copy_appliance_template(
+                ocp_admin_client=ocp_admin_client,
+                state=state,
+                fixture_store=fixture_store,
+                provider=provider,
+            )
     finally:
         try:
-            if state.settings_editor and (
+            if state.settings_editor is not None and (
                 provider is None or _provider_exists(ocp_admin_client=ocp_admin_client, provider=provider)
             ):
                 state.settings_editor.restore()
         finally:
-            if state.controller_editor and state.forklift_controller:
+            if state.controller_editor is not None and state.forklift_controller is not None:
                 state.controller_editor.restore()
                 _wait_for_forklift_controller_running(forklift_controller=state.forklift_controller)
