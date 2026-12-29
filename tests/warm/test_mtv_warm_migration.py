@@ -966,6 +966,8 @@ def _get_vm_phase(migration: Migration, vm_id: str) -> str:
         str: The VM's migration phase (e.g. "CopyingPaused"), or an empty
             string when the VM is not in the Migration status yet.
     """
+    if not migration.instance.status:
+        return ""
     for vm_status in migration.instance.status.vms or []:
         if vm_status.id == vm_id:
             return vm_status.phase
@@ -987,7 +989,7 @@ def _get_vm_phase(migration: Migration, vm_id: str) -> str:
     indirect=True,
     ids=["per-vm-cutover"],
 )
-@pytest.mark.usefixtures("precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
+@pytest.mark.usefixtures("mtv_version_checker", "precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
 class TestWarmPerVMCutover(PostMigrationChecksMixin):
     """Warm-migrate two running VMs where each VM is finalized by its own per-VM cutover time.
 
@@ -1044,14 +1046,14 @@ class TestWarmPerVMCutover(PostMigrationChecksMixin):
 
     def test_create_storagemap(
         self,
-        prepared_plan,
-        fixture_store,
-        ocp_admin_client,
-        source_provider,
-        destination_provider,
-        source_provider_inventory,
-        target_namespace,
-    ):
+        prepared_plan: dict[str, Any],
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        source_provider_inventory: "ForkliftInventory",
+        target_namespace: str,
+    ) -> None:
         """Create StorageMap resource for migration.
 
         Args:
@@ -1083,15 +1085,15 @@ class TestWarmPerVMCutover(PostMigrationChecksMixin):
 
     def test_create_networkmap(
         self,
-        prepared_plan,
-        fixture_store,
-        ocp_admin_client,
-        source_provider,
-        destination_provider,
-        source_provider_inventory,
-        target_namespace,
-        multus_network_name,
-    ):
+        prepared_plan: dict[str, Any],
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        source_provider_inventory: "ForkliftInventory",
+        target_namespace: str,
+        multus_network_name: dict[str, str],
+    ) -> None:
         """Create NetworkMap resource for migration.
 
         Args:
@@ -1125,14 +1127,14 @@ class TestWarmPerVMCutover(PostMigrationChecksMixin):
 
     def test_create_plan(
         self,
-        prepared_plan,
-        fixture_store,
-        ocp_admin_client,
-        source_provider,
-        destination_provider,
-        target_namespace,
-        source_provider_inventory,
-    ):
+        prepared_plan: dict[str, Any],
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        target_namespace: str,
+        source_provider_inventory: "ForkliftInventory",
+    ) -> None:
         """Create MTV Plan CR resource.
 
         Args:
@@ -1167,10 +1169,10 @@ class TestWarmPerVMCutover(PostMigrationChecksMixin):
 
     def test_migrate_vms(
         self,
-        fixture_store,
-        ocp_admin_client,
-        target_namespace,
-    ):
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        target_namespace: str,
+    ) -> None:
         """Cut over each VM by its own per-VM cutover time and verify partial-cutover isolation.
 
         Args:
@@ -1183,14 +1185,13 @@ class TestWarmPerVMCutover(PostMigrationChecksMixin):
         """
         # A far-future global cutover keeps both VMs pre-copying until each
         # VM's own vmCutover entry finalizes it.
-        create_migration_resource(
+        migration = create_migration_resource(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
             plan=self.plan_resource,
             target_namespace=target_namespace,
             cut_over=datetime.now(pytz.utc) + timedelta(minutes=_GLOBAL_CUTOVER_MINUTES),
         )
-        migration = get_migration_for_plan(plan=self.plan_resource)
         first_vm_id, second_vm_id = [vm.id for vm in self.plan_resource.instance.spec.vms]
 
         patch_migration_vm_cutover(
