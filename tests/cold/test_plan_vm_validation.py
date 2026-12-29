@@ -126,7 +126,7 @@ class NonexistentVmResourcePlanValidationBase:
             target_namespace=target_namespace,
             vms=vms,
         )
-        assert self.storage_map, "StorageMap creation failed"
+        assert self.__class__.storage_map, "StorageMap creation failed"
 
     def test_create_networkmap(
         self,
@@ -165,7 +165,7 @@ class NonexistentVmResourcePlanValidationBase:
             multus_network_name=multus_network_name,
             vms=vms,
         )
-        assert self.network_map, "NetworkMap creation failed"
+        assert self.__class__.network_map, "NetworkMap creation failed"
 
     def test_create_plan(
         self,
@@ -197,17 +197,17 @@ class NonexistentVmResourcePlanValidationBase:
             fixture_store=fixture_store,
             source_provider=source_provider,
             destination_provider=destination_provider,
-            storage_map=self.storage_map,
-            network_map=self.network_map,
+            storage_map=self.__class__.storage_map,
+            network_map=self.__class__.network_map,
             virtual_machines_list=prepared_plan["virtual_machines"],
             target_namespace=target_namespace,
             warm_migration=prepared_plan["warm_migration"],
             wait_for_ready=False,
         )
-        assert self.plan_resource, "Plan creation failed"
+        assert self.__class__.plan_resource, "Plan creation failed"
 
         expected_value = prepared_plan["virtual_machines"][0][self._vm_config_key]
-        actual_value = self.plan_resource.instance.spec.vms[0].get(self._vm_spec_key)
+        actual_value = self.__class__.plan_resource.instance.spec.vms[0].get(self._vm_spec_key)
         assert actual_value == expected_value, (
             f"Plan spec.vms[0].{self._vm_spec_key} is '{actual_value}', expected '{expected_value}'"
         )
@@ -225,18 +225,18 @@ class NonexistentVmResourcePlanValidationBase:
             AssertionError: If the Plan becomes Ready or lacks the expected validation condition.
         """
         plan_status = wait_for_resource_reconciled(
-            resource=self.plan_resource,
+            resource=self.__class__.plan_resource,
             timeout=_RECONCILE_TIMEOUT_SECONDS,
         )
         conditions: list[dict[str, Any]] = plan_status.get("conditions") or []
 
         assert not _has_true_condition(conditions=conditions, condition_type=Plan.Condition.READY), (
-            f"Plan '{self.plan_resource.name}' unexpectedly reached Ready=True: {conditions}"
+            f"Plan '{self.__class__.plan_resource.name}' unexpectedly reached Ready=True: {conditions}"
         )
 
         validation_condition = _find_condition(conditions=conditions, condition_type=self._expected_condition_type)
         assert validation_condition is not None, (
-            f"Expected '{self._expected_condition_type}' condition on Plan '{self.plan_resource.name}', "
+            f"Expected '{self._expected_condition_type}' condition on Plan '{self.__class__.plan_resource.name}', "
             f"found: {conditions}"
         )
         assert validation_condition.get("category") == _CRITICAL_CATEGORY, (
@@ -269,6 +269,10 @@ class NonexistentVmResourcePlanValidationBase:
     ) -> None:
         """Verify creating a Migration CR for the non-ready Plan is blocked with PlanNotReady.
 
+        Negative plan-validation exemption from the positive no-migration plan-readiness
+        pattern: creating the Migration CR here does not execute a VM migration; it proves
+        Forklift's Migration reconciler refuses to start a Plan that failed validation.
+
         Args:
             fixture_store: Fixture store for resource tracking and cleanup.
             ocp_admin_client: OpenShift admin client.
@@ -280,20 +284,20 @@ class NonexistentVmResourcePlanValidationBase:
         self.__class__.migration_resource = create_migration_resource(
             ocp_admin_client=ocp_admin_client,
             fixture_store=fixture_store,
-            plan=self.plan_resource,
+            plan=self.__class__.plan_resource,
             target_namespace=target_namespace,
         )
-        assert self.migration_resource, "Migration creation failed"
+        assert self.__class__.migration_resource, "Migration creation failed"
 
         migration_status = wait_for_resource_reconciled(
-            resource=self.migration_resource,
+            resource=self.__class__.migration_resource,
             timeout=_RECONCILE_TIMEOUT_SECONDS,
         )
         conditions: list[dict[str, Any]] = migration_status.get("conditions") or []
 
         plan_not_ready = _find_condition(conditions=conditions, condition_type=_PLAN_NOT_READY_TYPE)
         assert plan_not_ready is not None, (
-            f"Expected '{_PLAN_NOT_READY_TYPE}' condition on Migration '{self.migration_resource.name}', "
+            f"Expected '{_PLAN_NOT_READY_TYPE}' condition on Migration '{self.__class__.migration_resource.name}', "
             f"found: {conditions}"
         )
         assert plan_not_ready.get("category") == _CRITICAL_CATEGORY, (
@@ -312,14 +316,14 @@ class NonexistentVmResourcePlanValidationBase:
             conditions=conditions,
             condition_type=Migration.Condition.READY,
             status=Migration.Condition.Status.TRUE,
-        ), f"Migration '{self.migration_resource.name}' unexpectedly reported Ready=True: {conditions}"
+        ), f"Migration '{self.__class__.migration_resource.name}' unexpectedly reported Ready=True: {conditions}"
         assert not _has_true_condition(
             conditions=conditions,
             condition_type=Migration.Status.RUNNING,
             status=Migration.Condition.Status.TRUE,
-        ), f"Migration '{self.migration_resource.name}' unexpectedly reported Running=True: {conditions}"
+        ), f"Migration '{self.__class__.migration_resource.name}' unexpectedly reported Running=True: {conditions}"
         assert migration_status.get("started") is None, (
-            f"Migration '{self.migration_resource.name}' unexpectedly set status.started: "
+            f"Migration '{self.__class__.migration_resource.name}' unexpectedly set status.started: "
             f"{migration_status.get('started')}"
         )
 
