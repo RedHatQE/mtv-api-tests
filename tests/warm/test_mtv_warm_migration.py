@@ -1,19 +1,27 @@
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import pytz
 import pytest
+from ocp_resources.migration import Migration
 from ocp_resources.network_map import NetworkMap
 from ocp_resources.plan import Plan
 from ocp_resources.provider import Provider
 from ocp_resources.storage_map import StorageMap
 from pytest_testconfig import py_config
+from timeout_sampler import TimeoutSampler
 
 from utilities.deep_inspection import create_di_capture_callback
-from utilities.migration_utils import get_cutover_value
+from utilities.migration_utils import get_cutover_value, patch_migration_vm_cutover
 from utilities.mtv_migration import (
+    create_migration_resource,
     create_plan_resource,
     execute_migration,
+    get_migration_for_plan,
     get_network_migration_map,
+    get_plan_migration_status,
     get_storage_migration_map,
+    wait_for_migration_complate,
 )
 from utilities.overlay import OverlayLogCapture, verify_overlay_lifecycle
 from utilities.post_migration_checks import PostMigrationChecksMixin
@@ -26,6 +34,14 @@ if TYPE_CHECKING:
     from libs.base_provider import BaseProvider
     from libs.forklift_inventory import ForkliftInventory
     from libs.providers.openshift import OCPProvider
+
+
+# Per-VM cutover scenario constants (MTV-6339).
+# The global cutover is scheduled far in the future so both VMs keep pre-copying
+# until each VM's own vmCutover entry finalizes it.
+_GLOBAL_CUTOVER_MINUTES = 120
+_VM_CUTOVER_MINUTES = 2
+_VM_COMPLETED_PHASE = "Completed"
 
 
 @pytest.mark.vsphere
@@ -924,3 +940,290 @@ class TestWarmMtvConvertorNodeSelector(PostMigrationChecksMixin):
             on_status_poll=placement_observer,
         )
         placement_observer.assert_placements_observed()
+
+
+def _get_utc_cutover(minutes: int) -> str:
+    """Return an RFC3339 UTC cutover time `minutes` from now.
+
+    Args:
+        minutes (int): Minutes from now until the cutover time.
+
+    Returns:
+        str: Cutover time formatted as "%Y-%m-%dT%H:%M:%SZ" (the format
+            `meta.Time` expects in the Migration spec).
+    """
+    return (datetime.now(pytz.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _get_vm_phase(migration: Migration, vm_id: str) -> str:
+    """Return the current migration phase of a VM, or an empty string.
+
+    Args:
+        migration (Migration): The running Migration CR to read status from.
+        vm_id (str): Source VM ID (as set on the Plan spec by populate_vm_ids).
+
+    Returns:
+        str: The VM's migration phase (e.g. "CopyingPaused"), or an empty
+            string when the VM is not in the Migration status yet.
+    """
+    if not migration.instance.status:
+        return ""
+    for vm_status in migration.instance.status.vms or []:
+        if vm_status.id == vm_id:
+            return vm_status.phase
+    return ""
+
+
+@pytest.mark.vsphere
+@pytest.mark.rhv
+@pytest.mark.warm
+@pytest.mark.incremental
+@pytest.mark.min_mtv_version("5.1.0")
+@pytest.mark.parametrize(
+    "class_plan_config",
+    [
+        pytest.param(
+            py_config["tests_params"]["test_warm_per_vm_cutover"],
+        )
+    ],
+    indirect=True,
+    ids=["per-vm-cutover"],
+)
+@pytest.mark.usefixtures("mtv_version_checker", "precopy_interval_forkliftcontroller", "cleanup_migrated_vms")
+class TestWarmPerVMCutover(PostMigrationChecksMixin):
+    """Warm-migrate two running VMs where each VM is finalized by its own per-VM cutover time.
+
+    Purpose/Regression:
+        Feature coverage for per-VM cutover in migration plans (MTV-6339):
+        a Migration CR with `spec.vmCutover` entries cuts over individual VMs
+        at their own times while the remaining VMs keep pre-copying, and the
+        plan stays Executing until every VM is finalized. The second VM is
+        cut over through duplicate `vmCutover` entries, proving the first
+        entry wins. There is no induced failure; on success the whole plan
+        reaches Succeeded and both migrated VMs pass post-migration checks.
+
+    Prerequisites:
+        Register and connect a vSphere (or RHV) source provider and an
+        OpenShift destination with MTV 5.1.0 or later installed (the
+        `spec.vmCutover` field does not exist in earlier versions and is
+        silently dropped by the API server). Prepare two disposable,
+        powered-on Linux VMs with guest-agent access and disks whose changes
+        can be captured incrementally (changed-block tracking on vSphere is
+        enabled by the clone options for warm plans). Have permission to
+        create maps, a Plan, and a Migration CR in a target namespace, and to
+        adjust the controller's pre-copy interval for a timely scenario.
+
+    Test plan:
+        1. Create a StorageMap and a NetworkMap covering both VMs. Confirm
+           both are created.
+        2. Create a warm Plan for both VMs and confirm the Plan is created.
+        3. Start the Migration with a global cutover far in the future so
+           both VMs keep pre-copying. Patch `spec.vmCutover` with an entry
+           for the first VM due in the near future. Check the first VM
+           reaches Completed while the second VM is still pre-copying (not
+           Completed) and the plan is still Executing.
+        4. Patch `spec.vmCutover` with two duplicate entries for the second
+           VM: the first due immediately, the second far in the future. Check
+           the migration completes (the first entry wins) and the plan
+           reaches Succeeded.
+        5. Validate both migrated VMs with the post-migration checks and
+           delete them; the maps and Plan are removed with the run.
+
+    Expected result:
+        Each VM is finalized only by its own cutover time: after the first
+        VM completes, the second is still pre-copying and the plan has not
+        finished. The duplicate-entry patch finalizes the second VM at the
+        first entry's time (had the second entry won, the migration would
+        time out waiting for the far-future cutover) and the plan reaches
+        Succeeded with both VMs migrated. On failure, inspect the Migration
+        CR `spec.vmCutover` entries and per-VM pipeline in the plan status to
+        determine which cutover did not fire.
+    """
+
+    storage_map: StorageMap
+    network_map: NetworkMap
+    plan_resource: Plan
+
+    def test_create_storagemap(
+        self,
+        prepared_plan: dict[str, Any],
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        source_provider_inventory: "ForkliftInventory",
+        target_namespace: str,
+    ) -> None:
+        """Create StorageMap resource for migration.
+
+        Args:
+            prepared_plan (dict[str, Any]): The prepared migration plan.
+            fixture_store (dict[str, Any]): Fixture store for resource tracking.
+            ocp_admin_client (DynamicClient): OpenShift admin client.
+            source_provider (BaseProvider): Source provider instance.
+            destination_provider (BaseProvider): Destination provider instance.
+            source_provider_inventory (ForkliftInventory): Source provider inventory.
+            target_namespace (Namespace): Target namespace for migration.
+
+        Returns:
+            None
+
+        Raises:
+            AssertionError: If StorageMap creation fails.
+        """
+        vms = [vm["name"] for vm in prepared_plan["virtual_machines"]]
+        self.__class__.storage_map = get_storage_migration_map(
+            fixture_store=fixture_store,
+            source_provider=source_provider,
+            destination_provider=destination_provider,
+            source_provider_inventory=source_provider_inventory,
+            ocp_admin_client=ocp_admin_client,
+            target_namespace=target_namespace,
+            vms=vms,
+        )
+        assert self.storage_map, "StorageMap creation failed"
+
+    def test_create_networkmap(
+        self,
+        prepared_plan: dict[str, Any],
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        source_provider_inventory: "ForkliftInventory",
+        target_namespace: str,
+        multus_network_name: dict[str, str],
+    ) -> None:
+        """Create NetworkMap resource for migration.
+
+        Args:
+            prepared_plan (dict[str, Any]): The prepared migration plan.
+            fixture_store (dict[str, Any]): Fixture store for resource tracking.
+            ocp_admin_client (DynamicClient): OpenShift admin client.
+            source_provider (BaseProvider): Source provider instance.
+            destination_provider (BaseProvider): Destination provider instance.
+            source_provider_inventory (ForkliftInventory): Source provider inventory.
+            target_namespace (Namespace): Target namespace for migration.
+            multus_network_name (str): Name of the multus network.
+
+        Returns:
+            None
+
+        Raises:
+            AssertionError: If NetworkMap creation fails.
+        """
+        vms = [vm["name"] for vm in prepared_plan["virtual_machines"]]
+        self.__class__.network_map = get_network_migration_map(
+            fixture_store=fixture_store,
+            source_provider=source_provider,
+            destination_provider=destination_provider,
+            source_provider_inventory=source_provider_inventory,
+            ocp_admin_client=ocp_admin_client,
+            target_namespace=target_namespace,
+            multus_network_name=multus_network_name,
+            vms=vms,
+        )
+        assert self.network_map, "NetworkMap creation failed"
+
+    def test_create_plan(
+        self,
+        prepared_plan: dict[str, Any],
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        source_provider: "BaseProvider",
+        destination_provider: "OCPProvider",
+        target_namespace: str,
+        source_provider_inventory: "ForkliftInventory",
+    ) -> None:
+        """Create MTV Plan CR resource.
+
+        Args:
+            prepared_plan (dict[str, Any]): The prepared migration plan.
+            fixture_store (dict[str, Any]): Fixture store for resource tracking.
+            ocp_admin_client (DynamicClient): OpenShift admin client.
+            source_provider (BaseProvider): Source provider instance.
+            destination_provider (BaseProvider): Destination provider instance.
+            target_namespace (Namespace): Target namespace for migration.
+            source_provider_inventory (ForkliftInventory): Source provider inventory.
+
+        Returns:
+            None
+
+        Raises:
+            AssertionError: If Plan creation fails.
+        """
+        populate_vm_ids(plan=prepared_plan, inventory=source_provider_inventory)
+
+        self.__class__.plan_resource = create_plan_resource(
+            ocp_admin_client=ocp_admin_client,
+            fixture_store=fixture_store,
+            source_provider=source_provider,
+            destination_provider=destination_provider,
+            storage_map=self.storage_map,
+            network_map=self.network_map,
+            virtual_machines_list=prepared_plan["virtual_machines"],
+            target_namespace=target_namespace,
+            warm_migration=prepared_plan.get("warm_migration", False),
+        )
+        assert self.plan_resource, "Plan creation failed"
+
+    def test_migrate_vms(
+        self,
+        fixture_store: dict[str, Any],
+        ocp_admin_client: "DynamicClient",
+        target_namespace: str,
+    ) -> None:
+        """Cut over each VM by its own per-VM cutover time and verify partial-cutover isolation.
+
+        Args:
+            fixture_store (dict[str, Any]): Fixture store for resource tracking.
+            ocp_admin_client (DynamicClient): OpenShift admin client.
+            target_namespace (str): Target namespace for migration.
+
+        Returns:
+            None
+        """
+        # A far-future global cutover keeps both VMs pre-copying until each
+        # VM's own vmCutover entry finalizes it.
+        migration = create_migration_resource(
+            ocp_admin_client=ocp_admin_client,
+            fixture_store=fixture_store,
+            plan=self.plan_resource,
+            target_namespace=target_namespace,
+            cut_over=datetime.now(pytz.utc) + timedelta(minutes=_GLOBAL_CUTOVER_MINUTES),
+        )
+        first_vm_id, second_vm_id = [vm.id for vm in self.plan_resource.instance.spec.vms]
+
+        patch_migration_vm_cutover(
+            migration=migration,
+            vm_cut_over=[{"id": first_vm_id, "cutover": _get_utc_cutover(minutes=_VM_CUTOVER_MINUTES)}],
+        )
+        for phase in TimeoutSampler(
+            func=_get_vm_phase,
+            sleep=30,
+            wait_timeout=py_config["plan_wait_timeout"],
+            migration=migration,
+            vm_id=first_vm_id,
+        ):
+            if phase == _VM_COMPLETED_PHASE:
+                break
+
+        second_vm_phase = _get_vm_phase(migration=migration, vm_id=second_vm_id)
+        assert second_vm_phase, "Second VM missing from Migration status before cutover"
+        assert second_vm_phase != _VM_COMPLETED_PHASE, (
+            "Second VM completed together with the first VM: per-VM cutover did not isolate the VMs"
+        )
+        assert get_plan_migration_status(plan=self.plan_resource) == Plan.Status.EXECUTING, (
+            "Plan finished while a VM was still pending cutover"
+        )
+
+        # Duplicate entries: the first (near) entry must win; had the second
+        # (far) entry won, wait_for_migration_complate below would time out.
+        patch_migration_vm_cutover(
+            migration=migration,
+            vm_cut_over=[
+                {"id": second_vm_id, "cutover": _get_utc_cutover(minutes=_VM_CUTOVER_MINUTES)},
+                {"id": second_vm_id, "cutover": _get_utc_cutover(minutes=_GLOBAL_CUTOVER_MINUTES)},
+            ],
+        )
+        wait_for_migration_complate(plan=self.plan_resource)
