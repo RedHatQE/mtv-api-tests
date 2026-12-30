@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from http import HTTPStatus
 from subprocess import TimeoutExpired
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -1695,3 +1696,72 @@ def wait_for_concurrent_migration_execution(
 
     except TimeoutExpiredError:
         raise AssertionError("Failed to validate all migrations executing simultaneously within timeout") from None
+
+
+# Any: Kubernetes CR status blocks are free-form external data whose per-field shapes are not statically typed.
+def wait_for_resource_reconciled(
+    resource: Plan | Migration,
+    timeout: int = 120,
+    poll_interval: int = 5,
+) -> dict[str, Any]:
+    """Wait until the controller reconciles the latest generation of a resource.
+
+    Polls ``resource.instance`` until ``status.observedGeneration`` matches
+    ``metadata.generation``.
+
+    Args:
+        resource (Plan | Migration): Forklift Plan or Migration resource to poll.
+        timeout (int): Maximum time in seconds to wait for reconciliation.
+        poll_interval (int): Seconds to sleep between polls.
+
+    Returns:
+        dict[str, Any]: Plain-dict view of the reconciled resource status.
+
+    Raises:
+        TimeoutExpiredError: If ``observedGeneration`` does not match ``metadata.generation``
+            within ``timeout`` seconds.
+    """
+    last_instance: ResourceInstance | None = None
+    last_error: BaseException | None = None
+
+    def _read_instance() -> ResourceInstance | None:
+        nonlocal last_error
+        try:
+            return resource.instance
+        except NotFoundError:
+            raise
+        except ApiException as err:
+            if (
+                err.status is not None
+                and HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
+                and err.status != HTTPStatus.TOO_MANY_REQUESTS
+            ):
+                raise
+            last_error = err
+            return None
+        except _KUBE_PROBE_ERRORS as err:
+            last_error = err
+            return None
+
+    try:
+        for instance in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=poll_interval,
+            func=_read_instance,
+        ):
+            if instance is None:
+                continue
+            last_instance = instance
+            last_error = None
+            generation = instance.metadata.generation
+            status = instance.status
+            if generation is not None and status is not None and status.get("observedGeneration") == generation:
+                return dict(status) if isinstance(status, dict) else status.to_dict()
+    except TimeoutExpiredError:
+        LOGGER.error(
+            f"Timed out waiting for {resource.kind} '{resource.name}' to reconcile; "
+            f"last instance: {last_instance}, last error: {last_error}"
+        )
+        raise
+
+    raise TimeoutExpiredError(f"Timed out waiting for {resource.kind} '{resource.name}' to reconcile")

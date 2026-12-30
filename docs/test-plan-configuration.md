@@ -126,6 +126,7 @@ Each item in `virtual_machines` describes one source VM or template.
 | `exclude_disks` | No | vSphere bus addresses of disks to exclude from migration (e.g. `["scsi0:1"]`). The exclusion test renames this key to the Plan `spec.vms[].excludeDisks` field before plan creation (the shared plan builder passes VM keys through unchanged); the excluded disks are neither copied nor attached to the migrated VM. |
 | `migrate_shared_disks` | No | `True` for the owner VM in a shared-disk pair. Overrides the plan-level value for that VM. |
 | `instance_type` | No | Cluster instancetype name (e.g. `u1.medium`) passed to the Plan as `spec.vms[].instanceType`. The migrated VM takes CPU and memory from the instancetype; post-checks skip source CPU/memory comparison and verify `spec.instancetype` instead. |
+| `preference` | No | Preference name (e.g. `rhel.9`) passed to the Plan as `spec.vms[].preference` to override OS preference detection. Forklift resolves a namespaced `VirtualMachinePreference` in the target namespace first, then a cluster-scoped `VirtualMachineClusterPreference` (requires MTV 5.1+). |
 | `add_nic` | No | `True` to add an extra NIC. vSphere only. |
 | `add_nic_start_connected` | Yes* | Required when `add_nic` is `True`. Must be a `bool`. |
 | `win_os` | No | Hyper-V guest OS override. Must be a `bool` when present. |
