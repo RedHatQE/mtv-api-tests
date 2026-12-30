@@ -105,6 +105,7 @@ The module most test authors reuse first. It owns `StorageMap`, `NetworkMap`, `P
 | `wait_for_migration_complate()` | poll a migration, with an optional per-poll status callback plus unschedulable-VM and NotReady-node fail-fast probes |
 | `wait_for_dual_migration_completion()` | wait for two plans migrating concurrently |
 | `wait_for_concurrent_migration_execution()` | start several migrations and wait for all of them |
+| `wait_for_resource_reconciled()` | poll a `Plan` or `Migration` CR until `status.observedGeneration == metadata.generation` and return the reconciled status dict |
 | `get_plan_migration_status()` / `get_vm_suffix()` | status parsing helpers |
 | `resolve_pvc_name_template()` | resolve the per-provider PVC name template |
 | `verify_vm_disk_count()` | assert the migrated disk count matches the source |
