@@ -960,6 +960,26 @@ tests_params: dict = {
         "warm_migration": False,
         "target_power_state": "on",
     },
+    "test_nonexistent_vm_preference_plan_validation": {
+        "virtual_machines": [
+            {
+                "name": "mtv-tests-rhel8",
+                "preference": "nonexistent-pref-5589",
+            },
+        ],
+        "warm_migration": False,
+        "skip_clone": True,
+    },
+    "test_nonexistent_vm_instance_type_plan_validation": {
+        "virtual_machines": [
+            {
+                "name": "mtv-tests-rhel8",
+                "instance_type": "nonexistent-instancetype-8143",
+            },
+        ],
+        "warm_migration": False,
+        "skip_clone": True,
+    },
     "test_post_hook_retain_failed_vm": {
         "virtual_machines": [
             {

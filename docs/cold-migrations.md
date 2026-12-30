@@ -178,6 +178,14 @@ Other cold classes extend the pattern with extra verification steps. The pattern
 - **4-step plan-readiness pattern** in `tests/cold/test_ca_crt_migration.py`: `test_verify_ca_crt_secret` -> storagemap -> networkmap -> plan. No migration is executed.
 - **3-step plan-readiness pattern** in `tests/cold/test_dual_nic_cold_migration.py`: storagemap -> networkmap -> plan. Plan readiness alone proves the per-NIC NetworkMap is
   accepted.
+- **5-step negative plan-validation pattern** in `tests/cold/test_plan_vm_validation.py`: storagemap -> networkmap -> plan -> verify validation error -> verify migration start
+  blocked. Unlike the positive 3-step/4-step plan-readiness patterns above (which stop at `Plan` `Ready=True` with no migration step), negative plan-validation tests are
+  explicitly exempt from the no-migration-CR restriction because they create a `Migration` CR solely to confirm Forklift blocks execution (`PlanNotReady`, `status.started` unset
+  — no VM migration runs). Covers two separate tier1 classes proving that nonexistent per-VM settings fail Plan validation and prevent a `Migration` from starting:
+  - `TestNonexistentVmPreferencePlanValidation` (MTV-5589, config key `test_nonexistent_vm_preference_plan_validation`): verifies `VMPreferenceNotFound` + `PlanNotReady` for a
+    nonexistent per-VM `preference`.
+  - `TestNonexistentVmInstanceTypePlanValidation` (MTV-8143, config key `test_nonexistent_vm_instance_type_plan_validation`): verifies `VMInstanceTypeNotFound` + `PlanNotReady`
+    for a nonexistent per-VM `instance_type`.
 
 ## 1. Prepare The Plan
 
