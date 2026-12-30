@@ -41,7 +41,6 @@ warm_unsupported = (
     Provider.ProviderType.OPENSTACK,
     Provider.ProviderType.OPENSHIFT,
     Provider.ProviderType.OVA,
-    Provider.ProviderType.HYPERV,
 )
 if source_provider_type in warm_unsupported:
     warm_skip = pytest.mark.skip(reason=f"{source_provider_type} warm migration is not supported.")
@@ -58,7 +57,7 @@ if source_provider_type != Provider.ProviderType.VSPHERE:
             item.add_marker(vsphere_only_skip)
 ```
 
-In practice, warm migration is skipped for OpenStack, OpenShift, OVA, and Hyper-V sources, while copy-offload, shared-disk,
+In practice, warm migration is skipped for OpenStack, OpenShift, and OVA sources, while copy-offload, shared-disk,
 deep-inspection, AAP hook, and LUKS tests run only against vSphere.
 
 > **Tip:** Start with the `tier0` scenarios such as `test_sanity_cold_mtv_migration` or `test_sanity_warm_mtv_migration`. They exercise the same MTV lifecycle as the larger suites,

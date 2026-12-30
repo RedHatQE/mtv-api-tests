@@ -301,7 +301,7 @@ uv run pytest -v tests/warm/test_mtv_warm_migration.py::TestSanityWarmMtvMigrati
   --tc=cluster_password:${CLUSTER_PASSWORD}
 ```
 
-> **Warning:** Warm tests are skipped at collection time for `openstack`, `openshift`, `ova`, and `hyperv`
+> **Warning:** Warm tests are skipped at collection time for `openstack`, `openshift`, and `ova`
 > providers. For a first run, the cold sanity class is the safer starting point.
 
 ## Common First-Run Problems

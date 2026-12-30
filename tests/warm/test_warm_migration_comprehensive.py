@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
+@pytest.mark.hyperv
 @pytest.mark.tier0
 @pytest.mark.warm
 @pytest.mark.incremental
@@ -55,7 +56,7 @@ class TestWarmMigrationComprehensive(PostMigrationChecksMixin):
         VM.
 
     Prerequisites:
-        Register and connect a source provider (vSphere or RHV) and an
+        Register and connect a source provider (vSphere, RHV, or Hyper-V) and an
         OpenShift destination with MTV 2.10.0 or later installed. Prepare
         destination storage and a network reachable by the migrated VM
         (including cross-namespace access to the
@@ -64,9 +65,10 @@ class TestWarmMigrationComprehensive(PostMigrationChecksMixin):
         powered on before migration, with guest tools reporting interface IP
         configuration and at least one NIC configured with a static IP
         (address, subnet, gateway), and disks whose changes can be captured
-        incrementally. Have permission to create maps, a Plan, and a
-        dedicated target namespace for the migrated VM, and to adjust the
-        controller's pre-copy interval.
+        incrementally (e.g. changed-block tracking on vSphere, or VHDX disks
+        without pre-existing checkpoints on Hyper-V). Have permission to create
+        maps, a Plan, and a dedicated target namespace for the migrated VM, and
+        to adjust the controller's pre-copy interval.
 
     Test plan:
         1. Prepare the disposable powered-on Windows VM and wait until it

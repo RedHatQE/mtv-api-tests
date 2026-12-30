@@ -300,7 +300,7 @@ The warm remote path keeps the normal warm-migration behavior:
 - It uses the same post-migration validation flow as the local warm path.
 
 > **Warning:** Remote warm migration does not bypass the repository's normal warm-migration limits. Warm tests are still skipped at collection time for `openstack`, `openshift`,
-> `ova`, and `hyperv` source providers by the hook in the root `conftest.py`.
+> and `ova` source providers by the hook in the root `conftest.py`.
 
 The cold remote path also stays close to the default flow: it creates the same resources, executes the same migration helper, and runs the same validation logic after completion.
 Its plan config migrates two VMs, one RHEL and one Windows:

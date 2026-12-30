@@ -178,7 +178,6 @@ warm_unsupported = (
     Provider.ProviderType.OPENSTACK,
     Provider.ProviderType.OPENSHIFT,
     Provider.ProviderType.OVA,
-    Provider.ProviderType.HYPERV,
 )
 if source_provider_type in warm_unsupported:
     warm_skip = pytest.mark.skip(reason=f"{source_provider_type} warm migration is not supported.")
@@ -191,12 +190,12 @@ if source_provider_type in warm_unsupported:
 | --- | --- | --- |
 | vSphere | Supported | Main warm path. Also used for warm copy-offload and warm XFS coverage. |
 | RHV | Supported | Warm classes carry `@pytest.mark.rhv` alongside `@pytest.mark.vsphere`. |
+| Hyper-V | Supported | Checkpoint-based incremental transfer over SMB; warm classes carry `@pytest.mark.hyperv`. |
 | OpenStack | Not supported | Skipped by the collection hook. |
 | OpenShift | Not supported as a warm source | Skipped by the collection hook. |
 | OVA | Not supported | Skipped by the collection hook. |
-| Hyper-V | Not supported | Skipped by the collection hook. |
 
-Note that the class-level `@pytest.mark.vsphere` and `@pytest.mark.rhv` markers on warm classes are provider-selection markers for `-m` filtering. They do not by themselves skip
+Note that the class-level `@pytest.mark.vsphere`, `@pytest.mark.rhv`, and `@pytest.mark.hyperv` markers on warm classes are provider-selection markers for `-m` filtering. They do not by themselves skip
 a class; the collection hook is what actually gates execution.
 
 The repository also includes remote-destination warm scenarios:

@@ -176,7 +176,7 @@ Provider markers:
   `cold/test_mtv_cold_migration.py`, `hooks/test_post_hook_retain_failed_vm.py`,
   `plan_lifecycle/test_plan_archive_pvc_cleanup.py`, `warm/test_mtv_warm_migration.py`,
   `warm/test_warm_migration_comprehensive.py`
-- `hyperv`: `cold/test_cold_migration_comprehensive.py`, `cold/test_mtv_cold_migration.py`
+- `hyperv`: `cold/test_cold_migration_comprehensive.py`, `cold/test_mtv_cold_migration.py`, `warm/test_mtv_warm_migration.py`, `warm/test_warm_migration_comprehensive.py`
 - `openstack`:
   `cold/test_ca_crt_migration.py`, `cold/test_cold_migration_comprehensive.py`,
   `cold/test_insecure_skip_verify_migration.py`, `cold/test_mtv_cold_migration.py`,
@@ -261,7 +261,7 @@ are skipped entirely in dry-run mode.
 
 | Source provider type | Markers that get skipped | Skip reason emitted |
 | --- | --- | --- |
-| `openstack`, `openshift`, `ova`, `hyperv` | `warm` | `<type> warm migration is not supported.` |
+| `openstack`, `openshift`, `ova` | `warm` | `<type> warm migration is not supported.` |
 | Anything other than `vsphere` | `copyoffload`, `shared_disk`, `deep_inspection`, `aap`, and the `luks` keyword | `Test is only applicable to vSphere source providers` |
 | `openshift`, `ova` | `ca_crt` | `<type> does not use CA certificates in provider secret` |
 
