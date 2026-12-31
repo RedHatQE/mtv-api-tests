@@ -146,7 +146,8 @@ Tier markers:
   `cold/test_insecure_skip_verify_migration.py`, `deep_inspection/test_plan_driven_di.py`,
   `deep_inspection/test_standalone_di.py`, `hooks/test_aap_hook_migration.py`, `luks/test_luks_cold_migration.py`,
   `plan_lifecycle/test_plan_archive_pvc_cleanup.py`, `shared_disk/test_shared_disk_windows_migration.py`,
-  `warm/test_mtv_warm_clusterrole_migration.py`, `warm/test_warm_migration_xfs.py`
+  `warm/test_mtv_warm_clusterrole_migration.py`, `warm/test_warm_migration_xfs.py`,
+  `warm/test_mtv_warm_migration.py::TestWarmPerVMCutover`
 
 Scenario markers:
 

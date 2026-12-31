@@ -976,6 +976,7 @@ def _get_vm_phase(migration: Migration, vm_id: str) -> str:
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
+@pytest.mark.tier1
 @pytest.mark.warm
 @pytest.mark.incremental
 @pytest.mark.min_mtv_version("5.1.0")
