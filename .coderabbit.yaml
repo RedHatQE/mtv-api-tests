@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 # CodeRabbit AI Review Instructions
-# Based on project-specific rules from CLAUDE.md
+# Based on project-specific rules from AGENTS.md
 
 # Language for reviews
 language: en-US
@@ -75,11 +75,11 @@ reviews:
 # Knowledge base configuration
 knowledge_base:
   opt_out: false
-  # Enable code guidelines enforcement from CLAUDE.md
+  # Enable code guidelines enforcement from AGENTS.md
   code_guidelines:
     enabled: true
     filePatterns:
-      - "CLAUDE.md"
+      - "AGENTS.md"
 
   # Enable learning from repository patterns
   learnings:
