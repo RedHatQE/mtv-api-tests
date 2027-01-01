@@ -350,7 +350,7 @@ A few practical details are worth calling out:
   ownership check, and a symlink check, which makes parallel `pytest-xdist` runs safer.
 
 `pytest_collection_modifyitems` in `conftest.py` is where provider-type gating happens at collection time: warm tests are skipped
-for OpenStack, OpenShift, OVA, and Hyper-V; `copyoffload`, `shared_disk`, `deep_inspection`, `aap`, and `luks` marked tests are
+for OpenStack, OpenShift, and OVA; `copyoffload`, `shared_disk`, `deep_inspection`, `aap`, and `luks` marked tests are
 skipped for non-vSphere sources; and `ca_crt` tests are skipped for OpenShift and OVA sources.
 
 > **Note:** Reusable logic is intentionally centralized here, and the `check-autouse-fixtures` pre-commit hook enforces that

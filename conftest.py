@@ -666,7 +666,6 @@ def pytest_collection_modifyitems(session, config, items):
                 Provider.ProviderType.OPENSTACK,
                 Provider.ProviderType.OPENSHIFT,
                 Provider.ProviderType.OVA,
-                Provider.ProviderType.HYPERV,
             )
             if source_provider_type in warm_unsupported:
                 warm_skip = pytest.mark.skip(reason=f"{source_provider_type} warm migration is not supported.")

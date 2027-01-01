@@ -106,7 +106,7 @@ The code supports these source provider types, taken from the `oneOf` branches i
 | `openstack` | Yes | No | No |
 | `openshift` | Yes | No | No |
 | `ova` | Yes | No | No |
-| `hyperv` | Yes | No | No |
+| `hyperv` | Yes | Yes | No |
 
 vSphere also supports direct ESXi connections. Set `"endpoint_type": "esxi"` on the provider entry and point
 `clone_provider` at a separate vCenter entry, because cloning still goes through vCenter.
@@ -446,7 +446,7 @@ The node-selection helper prefers Prometheus metrics, but it falls back to the f
 
 The suite decides which tests apply at collection time, by reading the `type` field of the provider you selected in `.providers.json`:
 
-- warm migration tests are skipped for `openstack`, `openshift`, `ova`, and `hyperv`,
+- warm migration tests are skipped for `openstack`, `openshift`, and `ova`,
 - tests marked `copyoffload`, `shared_disk`, `deep_inspection`, `aap`, or `luks` are skipped for any non-vSphere provider,
 - `ca_crt` tests are skipped for `openshift` and `ova`.
 

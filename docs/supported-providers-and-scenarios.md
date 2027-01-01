@@ -58,7 +58,7 @@ The `type` values come from the Forklift provider-type constants: `vsphere`, `op
 | OpenStack | `openstack` | Yes | No | No | Warm tests are skipped for this provider family. |
 | OpenShift | `openshift` | Yes | No | No | Supported as a source provider for OCP-to-OCP migrations, but not for warm scenarios. |
 | OVA | `ova` | Yes | No | No | Cold-style scenarios only. OVA VMs are never cloned; the destination name gets a session UUID prefix. |
-| Hyper-V | `hyperv` | Yes | No | No | Cold and comprehensive scenarios, including static IP preservation checks. |
+| Hyper-V | `hyperv` | Yes | Yes | No | Cold, warm, and comprehensive scenarios, including static IP preservation checks. |
 
 > **Note:** `vsphere-copy-offload` and `vsphere-esxi` are not separate provider families. Both are `type: "vsphere"`; the difference is configuration, not provider type.
 
@@ -70,7 +70,6 @@ The `type` values come from the Forklift provider-type constants: `vsphere`, `op
                 Provider.ProviderType.OPENSTACK,
                 Provider.ProviderType.OPENSHIFT,
                 Provider.ProviderType.OVA,
-                Provider.ProviderType.HYPERV,
             )
             if source_provider_type in warm_unsupported:
                 warm_skip = pytest.mark.skip(reason=f"{source_provider_type} warm migration is not supported.")

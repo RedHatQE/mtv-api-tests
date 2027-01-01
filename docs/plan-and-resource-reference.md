@@ -667,7 +667,7 @@ Two gating rules decide whether a warm migration can even be attempted. The firs
 
 The second is provider support, enforced at collection time:
 
-> **Note:** `pytest_collection_modifyitems` in `conftest.py` skips every `warm` test when the configured source provider is `openstack`, `openshift`, `ova`, or `hyperv`.
+> **Note:** `pytest_collection_modifyitems` in `conftest.py` skips every `warm` test when the configured source provider is `openstack`, `openshift`, or `ova`.
 
 ## Conversion
 

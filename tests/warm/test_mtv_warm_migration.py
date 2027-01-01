@@ -46,6 +46,7 @@ _VM_COMPLETED_PHASE = "Completed"
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
+@pytest.mark.hyperv
 @pytest.mark.tier0
 @pytest.mark.warm
 @pytest.mark.upgrade
@@ -74,12 +75,13 @@ class TestSanityWarmMtvMigration(PostMigrationChecksMixin):
         by the virt-v2v conversion pods. There is no induced failure.
 
     Prerequisites:
-        Register and connect a source provider (vSphere or RHV) and an
+        Register and connect a source provider (vSphere, RHV, or Hyper-V) and an
         OpenShift destination with MTV installed, with accessible destination
         storage and network. Use a disposable, powered-on RHEL VM with
         guest-agent access, at least one NIC configured with a static IP
         (address, subnet, gateway), and disks whose changes can be captured
-        incrementally (e.g. changed-block tracking on vSphere). Have
+        incrementally (e.g. changed-block tracking on vSphere, or VHDX disks
+        without pre-existing checkpoints on Hyper-V). Have
         permission to create maps and a Plan in a target namespace and to
         adjust the controller's pre-copy interval for a timely scenario.
         When migrating from vSphere, warm-migration Deep Inspection must be
@@ -297,6 +299,7 @@ class TestSanityWarmMtvMigration(PostMigrationChecksMixin):
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
+@pytest.mark.hyperv
 @pytest.mark.warm
 @pytest.mark.incremental
 @pytest.mark.parametrize(
@@ -320,7 +323,7 @@ class TestMtvMigrationWarm2disks2nics(PostMigrationChecksMixin):
         per the NetworkMap (MTV-200). There is no induced failure.
 
     Prerequisites:
-        Register and connect a source provider (vSphere or RHV) and an
+        Register and connect a source provider (vSphere, RHV, or Hyper-V) and an
         OpenShift destination with MTV installed, with accessible destination
         storage and network (including a destination network for the second
         NIC). Use a disposable, powered-on RHEL VM with two disks, two NICs,
@@ -513,6 +516,7 @@ class TestMtvMigrationWarm2disks2nics(PostMigrationChecksMixin):
 
 @pytest.mark.vsphere
 @pytest.mark.rhv
+@pytest.mark.hyperv
 @pytest.mark.warm
 @pytest.mark.remote
 @pytest.mark.incremental
@@ -542,11 +546,11 @@ class TestWarmRemoteOcp(PostMigrationChecksMixin):
         Two OpenShift clusters: one running MTV (with the source provider
         and migration resources) and a remote destination cluster with
         accessible storage and network, registered with MTV and mutually
-        reachable. Register and connect a source provider (e.g. vSphere).
-        Use a disposable, powered-on Linux VM with guest-agent access and
-        disks whose changes can be captured incrementally. Have permission
-        to create maps and a Plan on the MTV cluster and the target
-        namespace on the remote cluster.
+        reachable. Register and connect a source provider (vSphere, RHV, or
+        Hyper-V). Use a disposable, powered-on Linux VM with guest-agent
+        access and disks whose changes can be captured incrementally. Have
+        permission to create maps and a Plan on the MTV cluster and the
+        target namespace on the remote cluster.
 
     Test plan:
         1. Prepare the disposable powered-on VM and wait until it appears
