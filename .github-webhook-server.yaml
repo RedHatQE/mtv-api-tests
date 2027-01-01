@@ -1,0 +1,22 @@
+# Settings of github-webhook-server for this repository.
+# Reference: https://github.com/myk-org/github-webhook-server/blob/main/docs/configuration-reference.md
+
+# A check is reported as skipped, which counts for merging, when a pull request changes only files
+# that match its patterns. List only files whose change cannot make the check fail.
+# README.md is part of the package: build-container builds it and is not skipped for it.
+skip-checks-if-only-changed:
+  tox:
+    - "**/*.md"
+    - "docs/nav.json"
+    - ".github/**"
+    - "OWNERS"
+  build-container:
+    - "docs/**"
+    - ".rootcoz/**"
+    - "skills/**"
+    - "guides/**"
+    - "AGENTS.md"
+    - "CLAUDE.md"
+    - "test_plan_schema.md"
+    - ".github/**"
+    - "OWNERS"
