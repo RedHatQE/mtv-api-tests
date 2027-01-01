@@ -26,18 +26,15 @@ Runtime `kubernetes` package usage is banned (hook-enforced: `check-no-kubernete
 `check-no-dynamicclient-construct`). Type annotations required on all new/changed function
 signatures — built-in typing (`dict`, `list`); `Any` must be justified.
 
-## AI Workflow
+## Change Workflow
 
-1. **User Prompt** — fix/new test/feature/enhancement
-2. **Branch** — feature branch (`feat/`, `fix/`, `refactor/`, `docs/`)
-3. **Agent Selection** — route to specialist agents, in parallel when possible
-4. **Code Changes** — specialist implements
-5. **Code Review** — delegate to `code-reviewer` after ANY code change; repeat 4-5 until clean
-6. **Pre-commit** — `pre-commit run --all-files`, fix failures (no re-review needed for formatting)
-7. **Completion** — reviewed, hooks green, ready to commit
+1. **Branch** — work on a feature branch (`feat/`, `fix/`, `refactor/`, `docs/`)
+2. **Change** — make the change and keep the documentation in sync (see "Documentation Sync")
+3. **Pre-commit** — `pre-commit run --all-files`, fix failures; all hooks are green before the commit
+4. **Pull request** — code review happens on the PR
 
-Never skip the reviewer after code changes. Do not dismiss review comments without a resolution
-comment; if out of scope, create a GitHub issue and reference it.
+Do not dismiss review comments without a resolution comment; if out of scope, create a GitHub
+issue and reference it.
 
 ## Documentation Sync (MUST)
 
@@ -46,7 +43,7 @@ Code changes and new code MUST keep documentation in sync — drift is a bug:
 | Change | Must update |
 | --- | --- |
 | Affects usage/requirements/installation/configuration | `README.md` |
-| Changes methodology or coding patterns | This file (AGENTS.md/CLAUDE.md), user approval first |
+| Changes methodology or coding patterns | This file (`AGENTS.md`), user approval first |
 | Any code change or new code | The relevant `docs/*.md` page(s) |
 
 The `docs/` folder is a [pi-docsite](https://pypi.org/project/pi-docsite/) project whose generated
@@ -316,8 +313,8 @@ human-review checklist is in [`test_plan_schema.md`](test_plan_schema.md).
 ## Critical Constraints
 
 - **No rebase on PR branches (MUST):** never rebase or rewrite history on a PR branch; force-push
-  is never needed. Bring a PR up to date by merging main INTO the branch. Qodo anchors reviews to
-  commit SHAs — a rebase forces a full re-review and loses the approved state.
+  is never needed. Bring a PR up to date by merging main INTO the branch. Reviews refer to
+  commit SHAs, which a rebase replaces — it forces a full re-review and loses the approved state.
 - **No module-level provider loading (MUST, hook):** `load_source_providers()` only inside the
   pytest ecosystem (fixtures, hooks) — module-level calls run before pytest parses CLI args like
   `--providers-json` (hook: `check-no-module-load-source-providers`).
