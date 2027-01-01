@@ -571,7 +571,8 @@ during investigation.
   `--explicit-vddk-image` option that appends the pytest flag of the same name to the generated Job command (generation fails if
   the selected vSphere entry has no `vddk_init_image`).
 - `mtv-api-tests run` runs the suite either locally (`uv run pytest`) or as an OpenShift Job (`oc apply`), with options for
-  category, source and destination provider keys, storage class, a `-k` test filter, a Job YAML path, and `--explicit-vddk-image` (local mode only; rejected with an error in job mode).
+  category, source and destination provider keys, storage class, a `-k` test filter, a Job YAML path, `--explicit-vddk-image`,
+  and `--toehold` (both flags are local mode only, rejected with an error in job mode, and mutually exclusive).
 
 `scripts/hooks/` holds local AST-based pre-commit hooks that enforce selected `AGENTS.md` rules. They run from the `repo: local`
 block of `.pre-commit-config.yaml`:

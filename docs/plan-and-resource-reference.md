@@ -42,38 +42,44 @@ Every test-owned OpenShift resource goes through `create_and_store_resource()` i
 
 ```python
 if not _resource_name:
+    if "base_resource_name" not in fixture_store:
+        raise ValueError(
+            "fixture_store carries no 'base_resource_name': the base_resource_name fixture "
+            "did not run before this resource creation (check fixture ordering)."
+        )
     _resource_name = generate_name_with_uuid(name=fixture_store["base_resource_name"])
 
     if resource.kind in (Migration.kind, Plan.kind):
         _resource_name = f"{_resource_name}-{'warm' if kwargs.get('warm_migration') else 'cold'}"
 
-if len(_resource_name) > 63:
-    LOGGER.warning(f"'{_resource_name=}' is too long ({len(_resource_name)} > 63). Truncating.")
-    _resource_name = _resource_name[-63:]
+_resource_name = truncate_resource_name(name=_resource_name)
 
 kwargs["name"] = _resource_name
 
 _resource = resource(**kwargs)
 
+store_resource_for_teardown(fixture_store=fixture_store, resource=_resource, test_name=test_name)
+
 try:
     _resource.deploy(wait=True)
-except ConflictError:
+except ConflictError as conflict_error:
+    if on_conflict == "fail":
+        unregister_teardown_resource(fixture_store=fixture_store, resource=_resource)
+        raise ValueError(
+            f"{_resource.kind} {_resource_name} already exists; refusing to adopt a resource this run did not create."
+        ) from conflict_error
     LOGGER.warning(f"{_resource.kind} {_resource_name} already exists, reusing it.")
     _resource.wait()
-
-LOGGER.info(f"Storing {_resource.kind} {_resource.name} in fixture store")
-_resource_dict = {"name": _resource.name, "namespace": _resource.namespace, "module": _resource.__module__}
-fixture_store["teardown"].setdefault(_resource.kind, []).append(_resource_dict)
 ```
 
 A few practical rules fall out of that helper:
 
-- Auto-generated names start from `base_resource_name`, which is built as `{session_uuid}-source-{provider_type}-{version_with_dashes}`.
+- Auto-generated names start from `base_resource_name` (validated to be present in `fixture_store`), which is built as `{session_uuid}-source-{provider_type}-{version_with_dashes}`.
 - Copy-offload source providers add `-xcopy` to that base name.
 - Auto-generated `Plan` and `Migration` names also add `-warm` or `-cold`.
-- If a name is longer than 63 characters, the helper keeps the last 63 characters so the unique suffix survives.
+- If a name is longer than 63 characters, `truncate_resource_name()` keeps the last 63 characters so the unique suffix survives.
 - If you pass an explicit `name`, or a `kind_dict`/`yaml_file` that already contains one, that name wins.
-- Every created resource is tracked for teardown under its kind, and an optional `test_name` is stored with the entry.
+- Resources are registered for teardown *before* `deploy(wait=True)` via `store_resource_for_teardown()` so an object whose post-create wait fails is still cleaned up. Pass `on_conflict="fail"` (default `"reuse"`) for fixed-name resources that must not adopt a pre-existing object; on `ConflictError`, the pre-deploy teardown entry is unregistered before raising `ValueError`.
 
 The suite also applies related naming rules outside CR creation:
 

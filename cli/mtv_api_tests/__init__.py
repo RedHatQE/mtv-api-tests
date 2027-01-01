@@ -70,6 +70,7 @@ def run(
         "--explicit-vddk-image",
         help="Pass --explicit-vddk-image to pytest (--mode local only; rejected with --mode job)",
     ),
+    toehold: bool = typer.Option(False, "--toehold", help="Run through the copy appliance transfer path"),  # noqa: M511
 ) -> None:
     """Run tests locally or as an OpenShift Job.
 
@@ -82,6 +83,7 @@ def run(
         test_filter: Pytest -k filter expression.
         job_yaml: Path to Job YAML file (for --mode job).
         explicit_vddk_image: Pass --explicit-vddk-image to pytest (--mode local only; rejected with --mode job).
+        toehold: Whether to run through the copy appliance transfer path.
 
     Raises:
         typer.Exit: On test completion or error.
@@ -95,6 +97,7 @@ def run(
         test_filter=test_filter,
         job_yaml=job_yaml,
         explicit_vddk_image=explicit_vddk_image,
+        toehold=toehold,
     )
 
 

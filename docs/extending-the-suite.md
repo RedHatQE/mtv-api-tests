@@ -278,10 +278,12 @@ the XCOPY tests. Feature-specific fixtures belong in the feature's own `conftest
 - `prepared_plan_1` and `prepared_plan_2` split a multi-VM plan into two independent plans for simultaneous migration coverage.
 
 If you need to create an extra OpenShift resource for a new scenario, use `create_and_store_resource()` instead of deploying it directly. That helper generates a safe name when
-needed, deploys the resource, and registers it in the fixture store for teardown.
+needed (failing fast if `base_resource_name` is missing from `fixture_store`), registers the resource in the fixture store for teardown *before* calling `deploy(wait=True)` so an
+object whose existence wait fails is still cleaned up, and accepts `on_conflict="fail"` (default `"reuse"`) when a fixed-name resource must not adopt a pre-existing object
+(unregistering the pre-deploy teardown entry before raising `ValueError`).
 
 ```python
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from kubernetes.dynamic import DynamicClient
@@ -292,6 +294,7 @@ def create_and_store_resource(
     fixture_store: dict[str, Any],
     resource: type[Resource],
     test_name: str | None = None,
+    on_conflict: Literal["reuse", "fail"] = "reuse",
     **kwargs: Any,
 ) -> Any:
 ```

@@ -226,12 +226,14 @@ Those named plans are referenced directly by the tests through `class_plan_confi
 
 ## Custom Pytest Options
 
-The repository adds seven user-facing pytest options on top of the standard pytest set:
+The repository adds nine user-facing pytest options on top of the standard pytest set:
 
 | Option | Group |
 | --- | --- |
 | `--providers-json <path>` | Providers |
 | `--explicit-vddk-image` | Providers |
+| `--toehold` | Toehold |
+| `--mtv-upgrade-timeout <seconds>` | MTV Upgrade |
 | `--skip-data-collector` | DataCollector |
 | `--data-collector-path <path>` | DataCollector |
 | `--skip-teardown` | Teardown |
